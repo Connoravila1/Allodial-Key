@@ -1,10 +1,11 @@
-"""Talk to the device over USB serial, or over TCP (QEMU / libjade daemon).
+"""Talk to the device over USB serial, Bluetooth LE, or TCP (QEMU / libjade daemon).
 
 The wire format is the firmware's CBOR RPC: each request is a CBOR map
 {id, method, params}; each reply is {id, result} or {id, error}.  The
 device may also send {log: ...} messages, which are passed to a callback.
 
-No third-party packages: serial uses termios directly (Linux/macOS).
+No third-party packages: serial uses termios directly (Linux/macOS); Bluetooth
+uses a kernel L2CAP socket (Linux only, authority/ble.py).
 """
 
 import json
@@ -121,6 +122,13 @@ class Device:
     @classmethod
     def tcp(cls, host: str = 'localhost', port: int = 30121, **kw):
         return cls(_Tcp(host, port), **kw)
+
+    @classmethod
+    def ble(cls, address: str, address_type: str = 'random', **kw):
+        """Bluetooth LE to a device already paired with BlueZ (see ble.py).
+        The firmware's own address type is random."""
+        from . import ble
+        return cls(ble.connect(address, address_type), **kw)
 
     def close(self):
         self.t.close()

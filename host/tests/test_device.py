@@ -1,6 +1,7 @@
 """End-to-end tests against a running device: libjade, QEMU, or real hardware.
 
   DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device
+  DEVICE=ble:AA:BB:CC:DD:EE:FF/random INTERACTIVE=1 python3 -m unittest tests.test_device   (paired first)
   DEVICE=serial:/dev/ttyACM0 INTERACTIVE=1 python3 -m unittest tests.test_device
 
 Needs a debug build (debug_set_mnemonic loads the public test seed).  On a CI
@@ -46,6 +47,10 @@ def connect():
             f = open(noise, 'ab', buffering=0)
             return Device.serial(rest, on_noise=f.write)
         return Device.serial(rest)
+    if kind == 'ble':
+        from authority.ble import parse_address
+        addr, atype = parse_address(rest)
+        return Device.ble(addr, atype)
     raise ValueError(spec)
 
 

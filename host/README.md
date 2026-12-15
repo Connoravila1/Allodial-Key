@@ -10,7 +10,8 @@ Python 3.10+, standard library only.  The design is in
 | `authority/hashsig.py` | the hash-based owner signature (SHA-256 only), reference for the firmware's C |
 | `authority/message.py` | message rules, signed hashes, verification; `verify_owner` requires both signatures |
 | `authority/screen.py` | the device's pages, computed exactly as the firmware does |
-| `authority/device.py` | serial/TCP client; checks every key and both signatures, runs the anti-exfil exchange |
+| `authority/ble.py` | Bluetooth LE transport: ATT over a kernel L2CAP socket, stdlib only |
+| `authority/device.py` | serial/BLE/TCP client; checks every key and both signatures, runs the anti-exfil exchange |
 | `authority/cli.py` | command line (`python3 -m authority.cli --help`) |
 
 A walk through the tree with a device on USB, test seed loaded:
@@ -28,6 +29,24 @@ $C sign shop.example "Pay 40 USD"  # owner signatures on the device; the hash on
 $C verify-owner OWNER HASHKEY shop.example "Pay 40 USD" SIG authority-home/owner-signature.hashsig
 $C replace shop.example 1          # "the computer leaked": move to generation 1
 ```
+
+## Bluetooth LE (Linux)
+
+Pair once with BlueZ, then use `--device ble:ADDR[/random]` (the firmware's
+address type is random; the default without a suffix is public):
+
+```
+bluetoothctl                 # power on, agent on, default-agent
+  scan on                    # note the device's address, then: scan off
+  pair AA:BB:CC:DD:EE:FF     # confirm the number on the device and in bluetoothctl
+  trust AA:BB:CC:DD:EE:FF
+  disconnect AA:BB:CC:DD:EE:FF   # bluetoothd may hold its own link; free it
+python3 -m authority.cli --device ble:AA:BB:CC:DD:EE:FF/random ...
+DEVICE=ble:AA:BB:CC:DD:EE:FF/random python3 -m unittest tests.test_device
+```
+
+The transport talks ATT itself and needs the bonded key, so an unpaired
+device fails with an "insufficient encryption/authentication" error.
 
 ## Tests
 

@@ -1,6 +1,6 @@
 """Command line for the authority signer: the computer's side of the key tree.
 
-  python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121] [--home DIR] <command> ...
+  python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121 | ble:AA:BB:CC:DD:EE:FF[/random]] [--home DIR] <command> ...
 
 The device holds the seed.  This computer keeps, in --home (default
 ./authority-home), only what the device gives it: a wallet's watch-only key
@@ -48,6 +48,13 @@ def connect(spec: str) -> Device:
     if kind == 'tcp':
         host, _, port = rest.rpartition(':')
         return Device.tcp(host or 'localhost', int(port))
+    if kind == 'ble':
+        from .ble import parse_address
+        try:
+            addr, atype = parse_address(rest)
+        except ValueError as e:
+            raise SystemExit(str(e))
+        return Device.ble(addr, atype, on_log=lambda m: print(f'  device: {m}', file=sys.stderr))
     raise SystemExit(f'bad --device {spec!r}')
 
 
