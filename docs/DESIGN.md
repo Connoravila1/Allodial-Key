@@ -20,19 +20,24 @@ Status: draft 3 for discussion, 15 Dec 2026.  Decided so far (Connor):
 Everything else here is a proposal.
 
 
-## 1. What the device is for
+## 1. What this is for
 
-A Bitcoin hardware wallet keeps one seed and derives from it as many wallets
-and addresses as you like.  Here the same seed is the root of everything that
-comes from you online:
+Bitcoin, as the biggest target there is, produced the strongest model we know
+for an ordinary person to hold a secret: a seed you generate yourself and back
+up as words, kept on a device that assumes everything around it is
+compromised, and structured so that one seed safely serves any number of uses
+at different levels of privilege.  Today that model protects one thing:
+coins.
 
-- your **word**: what you sign, so nobody can speak as you;
-- your **data**: what you lock, so whoever stores it cannot read it;
-- your **machines and agents**: what obeys your keys.
+This project makes the model general: a Bitcoin-grade root that anything can
+be anchored to.  The proof of concept tests a capability, not a use: does the
+model carry over intact once the money is removed?  The device holds a seed,
+derives a general key tree, hands out lower-privilege keys while the root
+stays unreachable, survives a leak, is ready for a quantum switch, contains no
+Bitcoin, and offers a plain interface any application could build on.
 
-The device holds the seed and never lets it out.  It hands out less powerful
-keys to the things you carry every day, and it is the only place the most
-powerful ones are used, after you approve on its own screen.
+What can be built on it follows from the design, as it did for Bitcoin.
+Uses are not part of this document.
 
 
 ## 2. Words
