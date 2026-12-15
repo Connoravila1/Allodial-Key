@@ -48,19 +48,22 @@ static bool numbered_title(const char* title, const size_t i, const size_t n, ch
     return ret > 0 && (size_t)ret < out_len;
 }
 
-// The caller must have checked auth_pages_displayable()
-bool show_authority_statement_activity(const auth_statement_t* s, const uint8_t hash[32])
+// The caller must have checked auth_message_pages_count() > 0
+bool show_authority_message_activity(const char* context, const size_t context_len, const uint32_t index,
+    const char* message, const size_t message_len, const uint8_t hash[32])
 {
-    JADE_ASSERT(s);
+    JADE_ASSERT(context);
+    JADE_ASSERT(message);
     JADE_ASSERT(hash);
 
-    const size_t n = auth_pages_count(s);
+    const size_t n = auth_message_pages_count(context, context_len, index, message, message_len);
     JADE_ASSERT(n >= 2);
     for (size_t i = 0; i < n; ++i) {
         char title[AUTH_PAGE_TITLE_MAX + 1];
         char body[AUTH_PAGE_BODY_MAX + 1];
         char numbered[AUTH_PAGE_TITLE_MAX + 12];
-        JADE_ASSERT(auth_page(s, hash, i, title, sizeof(title), body, sizeof(body)));
+        JADE_ASSERT(auth_message_page(
+            context, context_len, index, message, message_len, hash, i, title, sizeof(title), body, sizeof(body)));
         JADE_ASSERT(numbered_title(title, i, n, numbered, sizeof(numbered)));
         if (!show_page(numbered, body, i + 1 == n)) {
             return false;

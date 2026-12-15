@@ -1,11 +1,11 @@
 #ifndef AUTHORITY_H_
 #define AUTHORITY_H_
 
-// Authority keys: per-context BIP340 keys derived from the wallet seed on a
-// tree separate from any Bitcoin key, and anti-exfil signing of statements.
+// Authority keys: per-context BIP340 keys on a branch separate from any
+// Bitcoin key, and anti-exfil signing of text messages.
 // See docs/AUTHORITY.md.
 
-#include "authority_statement.h"
+#include "authority_message.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -15,7 +15,7 @@
 // signature: they carry a version so a later format can live beside this one.
 #define AUTH_ROOT_HMAC_KEY "authority/v0/root"
 #define AUTH_TAG_CONTEXT "authority/v0/context"
-#define AUTH_TAG_STATEMENT "authority/v0/statement"
+#define AUTH_TAG_MESSAGE "authority/v0/message"
 // Anti-exfil tags: BIP340 part of the Avila Labs anti-exfil standard (0.21.0)
 #define AUTH_TAG_S2C_DATA "s2c/schnorr/data"
 #define AUTH_TAG_S2C_POINT "s2c/schnorr/point"
@@ -32,8 +32,11 @@
 // The derivation path (all hardened) for a context and key index
 void authority_path(const char* context, size_t context_len, uint32_t index, uint32_t path[AUTH_PATH_LEN]);
 
-// The statement id: the 32-byte message that is signed
-void authority_statement_hash(const uint8_t* bytes, size_t len, uint8_t hash[AUTH_HASH_LEN]);
+// The 32-byte hash that is signed:
+//   tagged_hash("authority/v0/message", len(context) || context || be32(index) || message)
+// (len(context) is one byte; the message runs to the end)
+void authority_message_hash(const char* context, size_t context_len, uint32_t index, const char* message,
+    size_t message_len, uint8_t hash[AUTH_HASH_LEN]);
 
 // x-only public key for a context and index (needs an unlocked keychain)
 bool authority_get_pubkey(const char* context, size_t context_len, uint32_t index, uint8_t pubkey[AUTH_PUBKEY_LEN]);

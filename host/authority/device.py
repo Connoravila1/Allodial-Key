@@ -16,7 +16,8 @@ import urllib.request
 
 from . import cbor
 from .secp import ae_host_commit, ae_host_verify, is_xonly_pubkey, parse_compressed
-from .statement import parse, statement_id
+from .message import MessageError, check, message_hash
+from .screen import message_pages
 
 
 class DeviceError(Exception):
@@ -190,26 +191,32 @@ class Device:
             raise DeviceError(0, 'bad pubkey reply')
         return pk
 
-    def sign(self, statement: bytes, expect_pubkey: bytes = None) -> bytes:
-        """Have the device sign a statement with anti-exfil.
+    def sign(self, context: str, message: str, index: int = 0, expect_pubkey: bytes = None) -> bytes:
+        """Have the device sign a message with anti-exfil.
 
         Returns the 64-byte signature only after checking that it is valid,
-        that it is over this statement, and that the device's nonce is the
-        one it committed to before seeing our entropy.
+        that it is over this message, and that the device's nonce is the one
+        it committed to before seeing our entropy.
 
-        Pass expect_pubkey whenever the key is known (it is, once enrolled):
-        without it the signature is checked against the key the device
-        reports, which a verifier with the enrolled key would still catch."""
-        parse(statement)  # don't send what the device must refuse anyway
-        sid = statement_id(statement)
+        Pass expect_pubkey whenever the key is known: without it the
+        signature is checked against the key the device reports, which a
+        verifier holding the real key would still catch."""
+        check(context, index, message)  # don't send what the device must refuse anyway
+        mh = message_hash(context, index, message)
+        if message_pages(context, index, message, mh) is None:
+            raise MessageError('the device cannot show this message without hiding a space '
+                               '(it needs a place to break each line between two non-space characters)')
         rho = os.urandom(32)
-        reply = self.call('authority_sign', {'statement': statement, 'ae_host_commitment': ae_host_commit(rho)})
+        params = {'context': context, 'message': message, 'ae_host_commitment': ae_host_commit(rho)}
+        if index:
+            params['index'] = index
+        reply = self.call('authority_sign', params)
         try:
             commitment, pubkey, rid = reply['signer_commitment'], reply['pubkey'], reply['id']
         except (TypeError, KeyError):
             raise DeviceError(0, 'bad commitment reply')
-        if rid != sid:
-            raise DeviceError(0, 'device is signing a different statement')
+        if rid != mh:
+            raise DeviceError(0, 'device is signing something else')
         if expect_pubkey is not None and pubkey != expect_pubkey:
             raise DeviceError(0, 'device used an unexpected key')
         # Anti-exfil step 3: check the device's commitment before revealing rho
@@ -220,6 +227,6 @@ class Device:
         if not (isinstance(pubkey, bytes) and is_xonly_pubkey(pubkey)):
             raise DeviceError(0, 'bad pubkey in reply')
         sig = self.call('authority_signature', {'ae_host_entropy': rho})
-        if not isinstance(sig, bytes) or not ae_host_verify(sid, pubkey, sig, rho, commitment):
+        if not isinstance(sig, bytes) or not ae_host_verify(mh, pubkey, sig, rho, commitment):
             raise DeviceError(0, 'anti-exfil check failed: signature rejected')
         return sig

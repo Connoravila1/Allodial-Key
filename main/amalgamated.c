@@ -26,8 +26,8 @@ void __wrap_abort(void);
 
 #include "./aes.c"
 #include "./authority.c"
+#include "./authority_message.c"
 #include "./authority_pages.c"
-#include "./authority_statement.c"
 #include "./display.c"
 #include "./display_hw.c"
 #include "./fonts/DefaultFont.c"

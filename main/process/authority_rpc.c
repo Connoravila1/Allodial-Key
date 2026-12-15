@@ -11,26 +11,12 @@
 
 #include "process_utils.h"
 
-#include <secp256k1.h>
-#include <secp256k1_extrakeys.h>
 #include <string.h>
 #include <wally_core.h>
 
-bool show_authority_statement_activity(const auth_statement_t* s, const uint8_t hash[32]);
+bool show_authority_message_activity(const char* context, size_t context_len, uint32_t index, const char* message,
+    size_t message_len, const uint8_t hash[32]);
 bool show_authority_share_key_activity(const char* context, size_t context_len, uint32_t index);
-
-static bool context_valid(const char* context, const size_t len)
-{
-    if (!context || len == 0 || len > AUTH_CONTEXT_MAX_LEN) {
-        return false;
-    }
-    for (size_t i = 0; i < len; ++i) {
-        if (!auth_is_context_char(context[i])) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // authority_get_pubkey {context, index?} -> 32-byte x-only key, after the user agrees
 void authority_get_pubkey_process(void* process_ptr)
@@ -45,7 +31,7 @@ void authority_get_pubkey_process(void* process_ptr)
     const char* context = NULL;
     size_t context_len = 0;
     rpc_get_string_ptr("context", &params, &context, &context_len);
-    if (!context_valid(context, context_len)) {
+    if (!auth_context_valid(context, context_len)) {
         jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid context");
         goto cleanup;
     }
@@ -102,73 +88,70 @@ void authority_commit_reply(const void* ctx, CborEncoder* container)
     JADE_ASSERT(cberr == CborNoError);
 }
 
-// authority_sign {statement, ae_host_commitment}
+// authority_sign {context, index?, message, ae_host_commitment}
 //   -> user steps through every page and accepts
-//   <- {signer_commitment, pubkey, id}
+//   <- {signer_commitment, pubkey, id}       (id: the signed hash)
 // authority_signature {ae_host_entropy}
 //   <- 64-byte BIP340 signature over id
 void authority_sign_process(void* process_ptr)
 {
     JADE_LOGI("Starting: %d", xPortGetFreeHeapSize());
     jade_process_t* process = process_ptr;
-    uint8_t* statement = NULL;
+    char* message = NULL;
 
     ASSERT_CURRENT_MESSAGE(process, "authority_sign");
     ASSERT_KEYCHAIN_UNLOCKED_BY_MESSAGE_SOURCE(process);
     GET_MSG_PARAMS(process);
 
-    const uint8_t* stmt_ptr = NULL;
-    size_t stmt_len = 0;
-    rpc_get_bytes_ptr("statement", &params, &stmt_ptr, &stmt_len);
-    if (!stmt_ptr || stmt_len == 0 || stmt_len > AUTH_MAX_STATEMENT_LEN) {
-        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid statement");
+    const char* ctx_ptr = NULL;
+    size_t context_len = 0;
+    rpc_get_string_ptr("context", &params, &ctx_ptr, &context_len);
+    if (!auth_context_valid(ctx_ptr, context_len)) {
+        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid context");
         goto cleanup;
     }
-
+    uint32_t index = 0;
+    if (rpc_has_field_data("index", &params) && (!rpc_get_uint32("index", &params, &index) || index > AUTH_KEY_INDEX_MAX)) {
+        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid index");
+        goto cleanup;
+    }
+    const char* msg_ptr = NULL;
+    size_t message_len = 0;
+    rpc_get_string_ptr("message", &params, &msg_ptr, &message_len);
+    if (!auth_message_valid(msg_ptr, message_len)) {
+        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid message");
+        goto cleanup;
+    }
     uint8_t host_commitment[AUTH_COMMITMENT_LEN];
     if (!rpc_get_n_bytes("ae_host_commitment", &params, sizeof(host_commitment), host_commitment)) {
         jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid ae_host_commitment");
         goto cleanup;
     }
 
-    // Own copy of the exact bytes: everything shown and signed comes from it
-    statement = JADE_MALLOC(stmt_len);
-    memcpy(statement, stmt_ptr, stmt_len);
-
-    auth_statement_t s;
-    const char* errmsg = auth_statement_parse(statement, stmt_len, false, &s);
-    if (errmsg) {
-        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, errmsg);
-        goto cleanup;
-    }
-
-    // A grant's delegate must be a real x-only key
-    if (s.type == AUTH_TYPE_GRANT) {
-        secp256k1_xonly_pubkey xpk;
-        if (!secp256k1_xonly_pubkey_parse(wally_get_secp_context(), &xpk, s.delegate.p)) {
-            jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid delegate key");
-            goto cleanup;
-        }
-    }
+    // Own copies: the message buffer is reused by the GUI's wait loop, and
+    // everything shown and signed comes from these
+    char context[AUTH_CONTEXT_MAX_LEN];
+    memcpy(context, ctx_ptr, context_len);
+    message = JADE_MALLOC(message_len);
+    memcpy(message, msg_ptr, message_len);
 
     // Never ask for approval of anything that cannot be shown in full
-    if (!auth_pages_displayable(&s)) {
-        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Statement cannot be displayed");
+    if (!auth_message_pages_count(context, context_len, index, message, message_len)) {
+        jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Message cannot be displayed");
         goto cleanup;
     }
 
     commit_reply_t reply;
-    authority_statement_hash(statement, stmt_len, reply.id);
+    authority_message_hash(context, context_len, index, message, message_len, reply.id);
 
-    if (!show_authority_statement_activity(&s, reply.id)) {
+    if (!show_authority_message_activity(context, context_len, index, message, message_len, reply.id)) {
         jade_process_reject_message(process, CBOR_RPC_USER_CANCELLED, "User declined to sign");
         goto cleanup;
     }
     display_processing_message_activity();
 
-    if (!authority_get_pubkey(s.context.p, s.context.len, s.key_index, reply.pubkey)
-        || !authority_signer_commit(
-            s.context.p, s.context.len, s.key_index, reply.id, host_commitment, reply.signer_commitment)) {
+    if (!authority_get_pubkey(context, context_len, index, reply.pubkey)
+        || !authority_signer_commit(context, context_len, index, reply.id, host_commitment, reply.signer_commitment)) {
         jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Failed to commit");
         goto cleanup;
     }
@@ -191,8 +174,7 @@ void authority_sign_process(void* process_ptr)
         }
 
         uint8_t sig[AUTH_SIG_LEN];
-        if (!authority_sign(
-                s.context.p, s.context.len, s.key_index, reply.id, host_commitment, host_entropy, sig)) {
+        if (!authority_sign(context, context_len, index, reply.id, host_commitment, host_entropy, sig)) {
             // Almost always a host error (entropy not matching its commitment);
             // the device's own checks on the signature also end here
             jade_process_reject_message(
@@ -204,7 +186,7 @@ void authority_sign_process(void* process_ptr)
     JADE_LOGI("Success");
 
 cleanup:
-    free(statement);
+    free(message);
     return;
 }
 #endif // AMALGAMATED_BUILD

@@ -1,12 +1,12 @@
 """End-to-end tests against a running device: libjade, QEMU, or real hardware.
 
   DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device
-  DEVICE=serial:/dev/ttyACM0 python3 -m unittest tests.test_device
+  DEVICE=serial:/dev/ttyACM0 INTERACTIVE=1 python3 -m unittest tests.test_device.DeviceTests.test_sign_exact
 
-Needs a debug build (debug_set_mnemonic loads the test seed).  On a CI build
-the device approves every screen by itself; on real hardware each signing
-test waits for you to step through the screens and approve (or reject, for
-the one test that asks you to).
+Needs a debug build (debug_set_mnemonic loads the public test seed).  On a CI
+build the device approves every screen by itself; on real hardware each
+signing waits for you to read the pages and accept (or reject, for the one
+test that asks you to).
 
 Every key and signature is checked byte-for-byte against the independent
 Python implementation of the derivation and of the anti-exfil standard.
@@ -16,18 +16,17 @@ import os
 import random
 import unittest
 
-from authority import cbor
 from authority.device import Device, DeviceError
 from authority.keys import bip39_seed, context_pubkey, context_seckey
-from authority.secp import ae_host_commit, ae_host_verify, ae_sign, ae_signer_commit, schnorr_verify
-from authority.statement import CAVEAT_MAX, CAVEAT_ONEOF, Caveat, Grant, Intent, StatementError, parse, statement_id
-from authority.verify import Verifier
-from authority.agent import Delegate, SoftwareKey
+from authority.message import MessageError, context_valid, message_hash, message_valid, verify
+from authority.screen import message_pages
+from authority.secp import ae_host_commit, ae_host_verify, ae_sign, ae_signer_commit
 
 MNEMONIC = 'abandon ' * 11 + 'about'
 SEED = bip39_seed(MNEMONIC)
 BAD_PARAMETERS = -32602
 PROTOCOL_ERROR = -32001
+USER_CANCELLED = -32000
 
 INTERACTIVE = os.environ.get('INTERACTIVE') == '1'
 
@@ -41,6 +40,13 @@ def connect():
     if kind == 'serial':
         return Device.serial(rest)
     raise ValueError(spec)
+
+
+def sign_params(context, message, rho, index=0):
+    p = {'context': context, 'message': message, 'ae_host_commitment': ae_host_commit(rho)}
+    if index:
+        p['index'] = index
+    return p
 
 
 class DeviceTests(unittest.TestCase):
@@ -68,27 +74,27 @@ class DeviceTests(unittest.TestCase):
         self.alive()
         return cm.exception
 
-    def sign_fixed(self, data, rho):
+    def sign_fixed(self, context, message, rho, index=0):
         """Run the two-step exchange with chosen entropy and check every byte
         against the reference implementation."""
-        st = parse(data)
-        sk = context_seckey(SEED, st.context, st.key_index)
-        sid = statement_id(data)
-        hc = ae_host_commit(rho)
-        reply = self.dev.call('authority_sign', {'statement': data, 'ae_host_commitment': hc})
-        self.assertEqual(reply['id'], sid)
-        self.assertEqual(reply['pubkey'], context_pubkey(SEED, st.context, st.key_index))
-        self.assertEqual(reply['signer_commitment'], ae_signer_commit(sid, sk, hc))
+        sk = context_seckey(SEED, context, index)
+        pk = context_pubkey(SEED, context, index)
+        mh = message_hash(context, index, message)
+        reply = self.dev.call('authority_sign', sign_params(context, message, rho, index))
+        self.assertEqual(reply['id'], mh)
+        self.assertEqual(reply['pubkey'], pk)
+        self.assertEqual(reply['signer_commitment'], ae_signer_commit(mh, sk, ae_host_commit(rho)))
         sig = self.dev.call('authority_signature', {'ae_host_entropy': rho})
-        self.assertEqual(sig, ae_sign(sid, sk, rho))
-        self.assertTrue(ae_host_verify(sid, reply['pubkey'], sig, rho, reply['signer_commitment']))
+        self.assertEqual(sig, ae_sign(mh, sk, rho))
+        self.assertTrue(ae_host_verify(mh, pk, sig, rho, reply['signer_commitment']))
+        self.assertTrue(verify(pk, context, index, message, sig))
         return sig
 
     # -- keys ------------------------------------------------------------
 
     def test_pubkeys_match_reference(self):
         for ctx, idx in [('bank.example', 0), ('bank.example', 1), ('agent:homelab', 0), ('a', 0x7FFFFFFF),
-                         ('x' * 64, 5), ('ssh://me@host', 0)]:
+                         ('x' * 64, 5), ('ssh://me@host', 0), ('m' * 64, 7), ('w' * 64, 0)]:
             with self.subTest(ctx=ctx, idx=idx):
                 self.assertEqual(self.dev.get_pubkey(ctx, idx), context_pubkey(SEED, ctx, idx))
 
@@ -102,149 +108,104 @@ class DeviceTests(unittest.TestCase):
 
     # -- signing -----------------------------------------------------------
 
-    def test_sign_intent_exact(self):
-        data = Intent(context='bank.example', action='pay', fields=[('amount', '400'), ('to', 'Acme Travel')],
-                      expires=1900000000, nonce=os.urandom(16)).encode()
+    def test_sign_exact(self):
         for rho in [bytes(32), b'\xff' * 32, os.urandom(32)]:
-            self.sign_fixed(data, rho)
-
-    def test_widest_text_still_signs(self):
-        # Values too wide for one screen continue on more pages; nothing is refused or cut
-        for ctx in ['m' * 64, 'w' * 64, '@' * 64]:
-            self.assertEqual(self.dev.get_pubkey(ctx, 7), context_pubkey(SEED, ctx, 7))
-        i = Intent(context='m' * 64, action='w' * 32, key_index=3, expires=2**40 - 1, nonce=b'\xab' * 64,
-                   fields=[('W' * 20, 'W' * 64)] + [(f'M{k}', 'M' * 64) for k in range(9)])
-        g = Grant(context='w' * 64, delegate=SoftwareKey().pubkey, name='W' * 32, actions=['m' * 32] * 1,
-                  caveats=[Caveat(CAVEAT_ONEOF, 'W' * 20, ['W' * 64, 'M' * 64, '@' * 64])], expires=2**40 - 1,
-                  depth=3)
-        for data in [i.encode(), g.encode()]:
-            self.sign_fixed(data, os.urandom(32))
+            self.sign_fixed('bank.example', 'Pay 400 USD to Acme Travel', rho)
 
     def test_sign_many_exact(self):
         r = random.Random(11)
         for i in range(12):
-            data = Intent(context=f'ctx{i}.example', action='act', key_index=r.choice([0, 1, 77]),
-                          fields=[('n', str(i))]).encode()
-            self.sign_fixed(data, r.randbytes(32))
+            self.sign_fixed(f'ctx{i}.example', f'message {i}: ' + 'x' * r.randint(0, 40), r.randbytes(32),
+                            r.choice([0, 1, 77, 0x7FFFFFFF]))
 
-    def test_sign_grant_and_verify_chain(self):
-        agent_key = SoftwareKey()
-        g = Grant(context='bank.example', delegate=agent_key.pubkey, name='travel agent', actions=['pay'],
-                  caveats=[Caveat(CAVEAT_MAX, 'amount', 400)], expires=1900000000)
-        gdata = g.encode()
-        gsig = self.dev.sign(gdata)
-        v = Verifier('bank.example')
-        v.enrol(self.dev.get_pubkey('bank.example'))
-        agent = Delegate(agent_key, [(gdata, gsig)])
-        d, s = agent.sign_intent(Intent(context='bank.example', action='pay', fields=[('amount', '399')]))
-        self.assertEqual(v.verify(d, s, agent.chain, now=1800000000).intent.action, 'pay')
-        d, s = agent.sign_intent(Intent(context='bank.example', action='pay', fields=[('amount', '401')]))
-        with self.assertRaises(Exception):
-            v.verify(d, s, agent.chain, now=1800000000)
+    def test_longest_and_widest_sign(self):
+        for ctx, msg in [('m' * 64, 'W' * 512), ('w' * 64, 'i' * 512), ('a', ('ab ' * 170).strip())]:
+            with self.subTest(msg=msg[:10]):
+                self.sign_fixed(ctx, msg, os.urandom(32), 3)
 
     def test_same_rho_same_signature(self):
         # Retrying with the same entropy must give the same nonce, never a new one
-        data = Intent(context='retry.example', action='x').encode()
         rho = os.urandom(32)
-        self.assertEqual(self.sign_fixed(data, rho), self.sign_fixed(data, rho))
+        self.assertEqual(self.sign_fixed('retry.example', 'same', rho), self.sign_fixed('retry.example', 'same', rho))
+
+    def test_client_sign(self):
+        pk = context_pubkey(SEED, 'client.example')
+        sig = self.dev.sign('client.example', 'Hello from the client', expect_pubkey=pk)
+        self.assertTrue(verify(pk, 'client.example', 0, 'Hello from the client', sig))
+        self.assertFalse(verify(pk, 'client.example', 0, 'Hello from the client!', sig))
+        self.assertFalse(verify(pk, 'other.example', 0, 'Hello from the client', sig))
 
     # -- refusals ------------------------------------------------------
 
-    def test_refuses_malformed_statements(self):
-        pk = context_pubkey(SEED, 'z')
-        cases = [
-            b'', b'\x00', b'\xa0', cbor.encode({0: 1, 1: 'a', 2: 0}),
-            cbor.encode({0: 1, 1: 'A', 2: 0, 3: 'x'}),
-            cbor.encode({0: 1, 1: 'a', 2: 0, 3: 'x'}) + b'\x00',
-            cbor.encode({0: 1, 1: 'a', 2: 0, 3: 'x', 4: [['a', 'b\nc']]}),
-            cbor.encode({0: 2, 1: 'a', 2: 0, 3: pk, 4: 'n', 5: ['x'], 7: 5, 9: b'\x00' * 32}),  # parent
-            cbor.encode({0: 2, 1: 'a', 2: 0, 3: b'\x00' * 32, 4: 'n', 5: ['x'], 7: 5}),  # x=0 not on curve
-            cbor.encode({0: 2, 1: 'a', 2: 0, 3: b'\xff' * 32, 4: 'n', 5: ['x'], 7: 5}),  # x >= p
-            b'\xa4' + bytes(1500),
-        ]
-        hc = ae_host_commit(os.urandom(32))
-        for data in cases:
-            with self.subTest(data=data[:40].hex()):
-                self.rpc_error('authority_sign', {'statement': data, 'ae_host_commitment': hc}, BAD_PARAMETERS)
+    def test_refuses_bad_messages(self):
+        rho = os.urandom(32)
+        for msg in ['', ' lead', 'trail ', 'two  spaces', 'line\nbreak', 'tab\t', 'x' * 513, 'café', 'nul\x00']:
+            with self.subTest(msg=msg[:12]):
+                self.rpc_error('authority_sign', sign_params('a', msg, rho), BAD_PARAMETERS)
+
+    def test_refuses_undisplayable(self):
+        # Valid text, but no line break possible without hiding a space
+        msg = 'a b ' * 40 + 'a'
+        self.assertTrue(message_valid(msg))
+        self.assertIsNone(message_pages('a', 0, msg, bytes(32)))
+        e = self.rpc_error('authority_sign', sign_params('a', msg, os.urandom(32)), BAD_PARAMETERS)
+        self.assertIn('displayed', e.message)
+        with self.assertRaises(MessageError):
+            self.dev.sign('a', msg)  # the client refuses before sending
 
     def test_refuses_bad_params(self):
-        data = Intent(context='a', action='x').encode()
         hc = ae_host_commit(os.urandom(32))
-        for params in [{}, {'statement': data}, {'ae_host_commitment': hc},
-                       {'statement': data, 'ae_host_commitment': hc[:31]},
-                       {'statement': data, 'ae_host_commitment': hc + b'\x00'},
-                       {'statement': data.hex(), 'ae_host_commitment': hc},
-                       {'statement': data, 'ae_host_commitment': hc.hex()}]:
-            with self.subTest(params=list(params)):
+        base = {'context': 'a', 'message': 'm', 'ae_host_commitment': hc}
+        variants = [{}, {'message': 'm', 'ae_host_commitment': hc}, {'context': 'a', 'ae_host_commitment': hc},
+                    {'context': 'a', 'message': 'm'}, dict(base, ae_host_commitment=hc[:31]),
+                    dict(base, ae_host_commitment=hc + b'\x00'), dict(base, ae_host_commitment=hc.hex()),
+                    dict(base, message=b'm'), dict(base, context='A'), dict(base, context='x' * 65),
+                    dict(base, index=0x80000000), dict(base, index=-1)]
+        for params in variants:
+            with self.subTest(params=sorted(params)):
                 self.rpc_error('authority_sign', params, BAD_PARAMETERS)
 
+    def test_random_inputs_match_reference(self):
+        """The device signs exactly what the host rules say it can show."""
+        r = random.Random(3)
+        alph = 'abW i.: Mx'
+        n_sign = n_refuse = 0
+        for _ in range(int(os.environ.get('RANDOM_N', '80'))):
+            ctx = r.choice(['a', 'bank.example', 'B', 'x' * 65, 'ok-' + str(r.randint(0, 99))])
+            msg = ''.join(r.choice(alph) for _ in range(r.choice([r.randint(0, 10), r.randint(500, 514)])))
+            rho = os.urandom(32)
+            if context_valid(ctx) and message_valid(msg) and \
+                    message_pages(ctx, 0, msg, message_hash(ctx, 0, msg)) is not None:
+                n_sign += 1
+                self.sign_fixed(ctx, msg, rho)
+            else:
+                n_refuse += 1
+                self.rpc_error('authority_sign', sign_params(ctx, msg, rho), BAD_PARAMETERS)
+        self.assertGreater(n_sign, 0)
+        self.assertGreater(n_refuse, 0)
+
     def test_wrong_entropy_gives_no_signature(self):
-        data = Intent(context='a', action='x').encode()
-        rho = os.urandom(32)
-        self.dev.call('authority_sign', {'statement': data, 'ae_host_commitment': ae_host_commit(rho)})
+        self.dev.call('authority_sign', sign_params('a', 'x', os.urandom(32)))
         self.rpc_error('authority_signature', {'ae_host_entropy': os.urandom(32)}, BAD_PARAMETERS)
 
     def test_entropy_wrong_length(self):
-        data = Intent(context='a', action='x').encode()
         rho = os.urandom(32)
-        self.dev.call('authority_sign', {'statement': data, 'ae_host_commitment': ae_host_commit(rho)})
+        self.dev.call('authority_sign', sign_params('a', 'x', rho))
         self.rpc_error('authority_signature', {'ae_host_entropy': rho[:16]}, BAD_PARAMETERS)
 
     def test_unexpected_second_message(self):
-        data = Intent(context='a', action='x').encode()
-        self.dev.call('authority_sign', {'statement': data, 'ae_host_commitment': ae_host_commit(os.urandom(32))})
+        self.dev.call('authority_sign', sign_params('a', 'x', os.urandom(32)))
         self.rpc_error('get_version_info', None, PROTOCOL_ERROR)
 
     def test_signature_without_sign(self):
         self.rpc_error('authority_signature', {'ae_host_entropy': os.urandom(32)})
 
-    def test_mutated_statements_match_reference(self):
-        """The device accepts exactly what the reference parser accepts."""
-        r = random.Random(3)
-        base = [Intent(context='m.example', action='pay', fields=[('amount', '5'), ('to', 'Bo')]).encode(),
-                Grant(context='m.example', delegate=context_pubkey(SEED, 'd'), name='n', actions=['pay'],
-                      caveats=[Caveat(CAVEAT_MAX, 'amount', 9)], expires=1900000000).encode()]
-        n_accept = n_reject = 0
-        for _ in range(int(os.environ.get('MUTATIONS', '150'))):
-            b = bytearray(r.choice(base))
-            i = r.randrange(len(b))
-            op = r.randrange(4)
-            if op == 0:
-                b[i] ^= 1 << r.randrange(8)
-            elif op == 1:
-                b[i] = r.randrange(256)
-            elif op == 2:
-                del b[i]
-            else:
-                b.insert(i, r.randrange(256))
-            data = bytes(b)
-            try:
-                st = parse(data, allow_parent=False)
-                ok = not (st.type == 2 and not _on_curve(st.delegate))
-            except StatementError:
-                ok = False
-            rho = os.urandom(32)
-            if ok:
-                n_accept += 1
-                self.sign_fixed(data, rho)
-            else:
-                n_reject += 1
-                self.rpc_error('authority_sign', {'statement': data, 'ae_host_commitment': ae_host_commit(rho)},
-                               BAD_PARAMETERS)
-        self.assertGreater(n_reject, 0)
-
     @unittest.skipUnless(INTERACTIVE, 'needs a person at the device')
     def test_user_rejects(self):
-        print('\n>>> On the device: REJECT this request (press the X button) <<<')
-        data = Intent(context='reject.example', action='press-reject').encode()
+        print('\n>>> On the device: REJECT this message (press X) <<<')
         with self.assertRaises(DeviceError) as cm:
-            self.dev.sign(data)
-        self.assertEqual(cm.exception.code, -32000)
-
-
-def _on_curve(x32):
-    from authority.secp import lift_x
-    return lift_x(int.from_bytes(x32, 'big')) is not None
+            self.dev.sign('reject.example', 'Press X to reject this')
+        self.assertEqual(cm.exception.code, USER_CANCELLED)
 
 
 if __name__ == '__main__':

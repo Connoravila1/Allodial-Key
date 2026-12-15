@@ -31,12 +31,26 @@ void authority_path(const char* context, const size_t context_len, const uint32_
     path[4] = index | BIP32_INITIAL_HARDENED_CHILD;
 }
 
-void authority_statement_hash(const uint8_t* bytes, const size_t len, uint8_t hash[AUTH_HASH_LEN])
+void authority_message_hash(const char* context, const size_t context_len, const uint32_t index, const char* message,
+    const size_t message_len, uint8_t hash[AUTH_HASH_LEN])
 {
-    JADE_ASSERT(bytes);
-    JADE_ASSERT(len);
+    JADE_ASSERT(auth_context_valid(context, context_len));
+    JADE_ASSERT(auth_message_valid(message, message_len));
+    JADE_ASSERT(index <= AUTH_KEY_INDEX_MAX);
     JADE_ASSERT(hash);
-    JADE_WALLY_VERIFY(wally_bip340_tagged_hash(bytes, len, AUTH_TAG_STATEMENT, hash, AUTH_HASH_LEN));
+
+    uint8_t buf[1 + AUTH_CONTEXT_MAX_LEN + 4 + AUTH_MESSAGE_MAX_LEN];
+    size_t n = 0;
+    buf[n++] = (uint8_t)context_len;
+    memcpy(buf + n, context, context_len);
+    n += context_len;
+    buf[n++] = (uint8_t)(index >> 24);
+    buf[n++] = (uint8_t)(index >> 16);
+    buf[n++] = (uint8_t)(index >> 8);
+    buf[n++] = (uint8_t)index;
+    memcpy(buf + n, message, message_len);
+    n += message_len;
+    JADE_WALLY_VERIFY(wally_bip340_tagged_hash(buf, n, AUTH_TAG_MESSAGE, hash, AUTH_HASH_LEN));
 }
 
 // Derive the 32-byte secret for a context/index.  Caller must have pushed 'privkey'.
