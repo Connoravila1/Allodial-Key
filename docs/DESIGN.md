@@ -15,6 +15,11 @@ Decided (Connor, 15 Dec 2026):
 - signing only: encryption is not part of the foundation (a later use could
   take an unused hardened branch without changing anything here);
 - companion on desktop first.
+- **nothing requires anyone to run anything for someone else.**  Whoever
+  recognizes a key enforces the rules itself, on its own machine, from its
+  own record, the way a full node verifies the chain: no registry, directory,
+  relay or shared log that one party runs for others.  A shared record is
+  allowed only if every party verifies it for itself.
 
 
 ## 1. What this is for
