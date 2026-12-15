@@ -195,9 +195,7 @@ def test_version_info_interface(pin_test_setup):
     jade, _, _ = pin_test_setup
 
     config = get_jade_config()
-    if config.transport == 'ble':
-        expected_interface = 'BLE'
-    elif config.transport == 'libjade':
+    if config.transport == 'libjade':
         expected_interface = 'SERIAL'
     elif config.device.startswith('tcp:'):
         expected_interface = 'QEMU_TCP'
@@ -350,7 +348,7 @@ def test_initial_wallet_setup_uses_current_debug_pin(pin_lifecycle):
     assert pinserver.calls == ['get_pin']
 
 
-def _unlock_with_pinserver(jade, storage, urls, certificate, client_pubkey, database_keys, xpub):
+def _unlock_with_pinserver(jade, storage, urls, certificate, client_pubkey, database_keys):
     """Verify pinserver with explicitly provided settings can unlock the given wallet"""
     assert jade.logout() is True
     pinserver = PINServerRecorder(urls, certificate)
@@ -358,7 +356,7 @@ def _unlock_with_pinserver(jade, storage, urls, certificate, client_pubkey, data
     assert pinserver.calls == ['get_pin']
     assert pinserver.client_pubkeys == [client_pubkey]
     assert set(storage.data) == database_keys
-    assert jade.get_xpub('testnet', []) == xpub
+    assert jade.get_version_info()['JADE_STATE'] == 'READY'
 
 
 @pytest.mark.mnemonic(mnemonics.reset)
@@ -369,9 +367,8 @@ def test_pin_unlock_after_pinserver_updates(pin_test_setup):
     client_pubkey = pinserver.client_pubkeys[-1]
     database_keys = set(storage.data)
     assert len(database_keys) == 1
-    xpub = jade.get_xpub('testnet', [])
     _unlock_with_pinserver(jade, storage, [URL_A, URL_B], CERTIFICATE, client_pubkey,
-                           database_keys, xpub)
+                           database_keys)
 
     assert _set_debug_pin(jade, TEST_PIN, TEST_PIN_NEW) is True
     assert jade.logout() is True
@@ -390,13 +387,10 @@ def test_pin_unlock_after_pinserver_updates(pin_test_setup):
     assert pinserver.client_pubkeys == [client_pubkey]
     assert set(storage.data) == database_keys
     assert jade.get_version_info()['JADE_STATE'] == 'LOCKED'
-    with pytest.raises(JadeError) as excinfo:
-        jade.get_xpub('testnet', [])
-    assert excinfo.value.code == JadeError.HW_LOCKED
 
     assert _set_debug_pin(jade, TEST_PIN_NEW) is True
     _unlock_with_pinserver(jade, storage, [URL_A, URL_B], CERTIFICATE, client_pubkey,
-                           database_keys, xpub)
+                           database_keys)
 
     updates = [
         (lambda: jade.set_pinserver(MOVED_URL_A, MOVED_URL_B),
@@ -410,7 +404,7 @@ def test_pin_unlock_after_pinserver_updates(pin_test_setup):
     ]
     for update, urls, certificate in updates:
         assert update() is True
-        _unlock_with_pinserver(jade, storage, urls, certificate, client_pubkey, database_keys, xpub)
+        _unlock_with_pinserver(jade, storage, urls, certificate, client_pubkey, database_keys)
 
     # Changing the public key of pinserver is forbidden once the wallet has a PIN
     replacement_pubkey = wally.ec_public_key_from_private_key(bytes(31) + b'\x02')
@@ -422,7 +416,7 @@ def test_pin_unlock_after_pinserver_updates(pin_test_setup):
 
     # A rejected key change must preserve the previous settings, identity and wallet
     _unlock_with_pinserver(jade, storage, [MOVED_URL_A, MOVED_URL_B], CERTIFICATE, client_pubkey,
-                           database_keys, xpub)
+                           database_keys)
 
 
 @pytest.mark.mnemonic(mnemonics.reset)

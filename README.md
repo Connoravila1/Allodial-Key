@@ -1,17 +1,14 @@
-# Jade Firmware Development
+# Authority signer firmware
+
+A minimal signing-device core derived from the Blockstream Jade firmware
+(GPL3). All Bitcoin/Liquid wallet functionality, the camera and QR code
+handling, radios (BLE, wifi), over-the-air updates and USB mass storage have
+been removed. What remains is the device framework: display, input and GUI,
+secure storage, PIN entry with the blind pinserver, BIP39 mnemonic generation and
+restore (with an optional BIP39 passphrase), the CBOR RPC framework over serial
+and the qemu and libjade development targets.
 
 * DO NOT ATTEMPT TO BUILD/FLASH WITH OFFICIAL BLOCKSTREAM JADE HARDWARE UNITS
-
-The below instructions are for developers with access to Jade development
-devices, or for those wanting to build and flash their own esp32/esp32s3
-DIY consumer devices such as M5Stack or TTGO T-Display boards.
-
-Official Blockstream Jade hardware units can only be updated via a supported
-companion app, or by using the [Firmware Update Instructions](./FWUPDATE.md).
-
-# DIY Hardware & Programming Notes
-For information about suitable DIY hardware, as well as suggested configuration
-profiles and notes on secure boot, see the [DIY Guide](./diy/)
 
 # Build dependencies
 
@@ -35,8 +32,8 @@ dependencies.
 
 # Set up the build environment
 
-Jade requires the esp-idf SDK. You can use our docker image to build or
-install the esp-idf toolchain locally using the commands below.
+The firmware requires the esp-idf SDK (v5.5.5). Install the esp-idf toolchain
+locally using the commands below.
 
 See the [Espressif official guide](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32/get-started/index.html)
 for more information on the available tooling.
@@ -49,6 +46,7 @@ There are currently four official Jade device targets:
 - jade_v2: Jade Plus, with a larger screen and left/right selection buttons
   instead of a wheel or rocker.
 - jade_v2c: Jade Core, Jade Plus without camera and battery.
+  (all builds here are without camera or radios)
 
 Change `jade` in any calls to the `switch_to.sh` script below to the
 appropriate device you wish to target from the list above.
@@ -90,41 +88,10 @@ docker image is privileged.
 You should set the environment variable `JADESERIALPORT` to the Jade USB
 device to default its value when running development scripts.
 
-## Docker build environment
-
-NOTE: MacOS users should set up the environment locally as detailed below to
-avoid issues with device access. For more information see
-[this article](https://dev.to/rubberduck/using-usb-with-docker-for-mac-3fdd).
-
-Blockstream provides the `blockstream/jade_build` docker image which provides
-the idf tooling and other dependencies required to build. To run a shell inside
-the Jade development builder, use:
-
-```
-docker run -it blockstream/jade_build:latest bash
-```
-
-Run `get_idf` within this container to enable the idf tools.
-
-Alternately, the `docker-compose.yml` file in this repository can be used to
-work on the current respository source code from within the `jade_build`
-container.
-
-```
-$ # Build the image and run a shell inside it
-$ docker compose run dev bash
-(docker)$ Set up idf environment
-(docker)$ get_idf
-(docker)# Make the serial device available to internal scripts, for example:
-(docker)$ export JADESERIALPORT=/dev/ttyACM0
-```
-
-You can then build and flash as detailed below.
-
 ## Local build environment
 
-Install the esp-idf SDK and required tools. From a checked-out Jade
-git repository, run the following commands:
+Install the esp-idf SDK and required tools. From the checked-out
+repository, run the following commands:
 
 ```
 $ export ESP_IDF_BRANCH=$(grep ESP_IDF_BRANCH Dockerfile | sed 's/.*=//g')
@@ -150,11 +117,9 @@ You can then build and flash as detailed below.
 
 # Build The firmware
 
-First, you'll need the Jade source code including its sub-modules checked out:
+First, you'll need the sub-modules checked out:
 
 ```
-git clone --recursive https://github.com/Blockstream/Jade.git $HOME/jade
-cd $HOME/jade
 git submodule update --init --recursive
 ```
 
@@ -164,7 +129,7 @@ available options. A standard development Jade Plus build for example would use 
 like:
 
 ```
-$ ./tools/switch_to.sh jade_v2 --dev --log --jtag [--noradio]
+$ ./tools/switch_to.sh jade_v2 --dev --log --jtag
 ```
 
 For other devices, copy (and modify if desired) a suitable config from the `configs`
@@ -218,24 +183,23 @@ manually with the `menuconfig` tool:
 $ idf.py menuconfig
 ```
 
-**NOTE**: for any but the simplest CI-like build with no GUI, no camera, no
+**NOTE**: for any but the simplest CI-like build with no GUI, no
 user-interaction etc. it is recommended that PSRAM (available under
 `Component Config -> ESP-32 specific -> Support external SPI connected RAM`
 is available and enabled.
 
 # Run the tests
 
-Virtualenv and bluez-tools are required, you can install them on Debian
-based distributions with:
+Virtualenv is required, you can install it on Debian based distributions with:
 
 ```
-sudo apt install virtualenv bluez-tools
+sudo apt install virtualenv
 ```
 
 Then to run the tests:
 
 ```
-$ cd $HOME/jade
+$ cd <repository>
 $ # Create and activate a Python virtualenv
 $ virtualenv -p python3 venv3
 $ source venv3/bin/activate
@@ -291,27 +255,18 @@ Pass the device string `"tcp:localhost:30121"` when connecting, e.g.:
 python -c "from jadepy.jade import JadeAPI; jade = JadeAPI.create_serial(device='tcp:localhost:30121'); jade.connect(); print(jade.get_version_info()); jade.disconnect()"
 ```
 
-# Reproducible Build
+# Supported boards
 
-See [REPRODUCIBLE.md](./REPRODUCIBLE.md) for instructions on locally reproducing the official Blockstream Jade firmware images (minus the Blockstream signature block).
-
-# DIY
-
-Seen working on M5 Stack gray/black/FIRE, M5 Stick Plus, Core 2, Core S3, LilyGO T-Display, T-DisplayS3, RPI Zero + display shield (via QEMU), and Desktop via Qemu (browser for display/webcam).
+Seen working on M5 Stack gray/black/FIRE, M5 Stick Plus, Core 2, Core S3, LilyGO T-Display, T-DisplayS3, RPI Zero + display shield (via QEMU), and Desktop via Qemu (browser for display).
 
 # Client
 
-A python client is available to communicate with genuine or DIY Jade units:
-
-```
-pip install jade-client
-```
-
-This installs the `jadepy` directory from this repository.  See [jade-client-requirements.txt](./jade-client-requirements.txt) and [jade-client-requirements.txt.asc](./jade-client-requirements.txt.asc)
+The `jadepy` directory in this repository is a python client for the device
+RPC interface; install it with `pip install .`
 
 # Firmware development
 
-See [libjade](./libjade/README.md) For a local build setup that allows for initial feature development and debugging off-device.
+See [libjade](./libjade/README.md) for a local build setup that allows for initial feature development and debugging off-device.
 
 # License
 

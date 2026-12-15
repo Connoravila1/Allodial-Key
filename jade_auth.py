@@ -42,16 +42,10 @@ if USE_GDK_HTTP_CLIENT:
         return json.loads(reply)
 
 
-if len(sys.argv) > 1 and sys.argv[1] == 'ble':
-    print('Fetching jade version info over BLE')
-    serial_number = sys.argv[2] if len(sys.argv) > 2 else None
-    create_jade_fn = JadeAPI.create_ble
-    kwargs = {'serial_number': serial_number}
-else:
-    print('Fetching jade version info over serial')
-    serial_device = sys.argv[1] if len(sys.argv) > 1 else None
-    create_jade_fn = JadeAPI.create_serial
-    kwargs = {'device': serial_device, 'timeout': 120}
+print('Fetching jade version info over serial')
+serial_device = sys.argv[1] if len(sys.argv) > 1 else None
+create_jade_fn = JadeAPI.create_serial
+kwargs = {'device': serial_device, 'timeout': 120}
 
 print('Connecting...')
 with create_jade_fn(**kwargs) as jade:
@@ -68,11 +62,5 @@ with create_jade_fn(**kwargs) as jade:
     except JadeError as e:
         if e.code == JadeError.USER_CANCELLED:
             print('User abandoned PIN entry')
-            network = None
         else:
             raise
-
-    if network:
-        # Just a couple of test calls that mimic what gdk-logon does
-        print(jade.get_xpub(network, []))
-        print(jade.sign_message([1195487518], 'greenaddress.it      login ABCDE'))

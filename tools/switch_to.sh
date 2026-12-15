@@ -5,7 +5,6 @@ set -e
 CONFIG=""
 ARCH=""
 DEVELOPMENT=""
-FAKEPROD=""
 HEAPTRACE=""
 CI=""
 LOG=""
@@ -24,7 +23,6 @@ function usage {
     echo "${0} jade|jade_v1_1|jade_v2|jade_v2c|qemu [OPTIONS]"
     echo "WARNING: THIS SCRIPT IS FOR JADE DEVELOPMENT ONLY";
     echo "JADE OPTIONS:"
-    echo "    --fakeprod    Prod-like build with secureboot (implies --debug)"
     echo "    --log        Enable logging"
     echo "    --log-cbor   Enable CBOR logging messages over the serial API"
     echo "JADE V2 OPTIONS:"
@@ -34,7 +32,7 @@ function usage {
     echo "    --webdisplay Provide a device display using a web browser"
     echo "    --webdisplay-larger Provide a larger device display for --webdisplay"
     echo "COMMON OPTIONS:"
-    echo "    --dev        Development (non-production) device (mandatory for qemu)"
+    echo "    --dev        Development device (mandatory)"
     echo "    --ci         Automatically execute the default UX action for CI testing"
     echo "    --debug      Enable debug message handlers for testing"
     echo "    --heaptrace  Enable standalone heap tracing diagnostics"
@@ -87,7 +85,6 @@ while true; do
         jade_v2c)   CONFIG=$1; ARCH="esp32s3"; shift ;;
         qemu)       CONFIG=$1; ARCH="esp32"; shift ;;
         --dev)      DEVELOPMENT="y"; shift ;;
-        --fakeprod)  FAKEPROD=1; shift ;;
         --ci)       CI="1"; shift ;;
         --log)      LOG=uart; shift ;;
         --log-cbor) LOG=cbor; shift ;;
@@ -123,22 +120,13 @@ else
     fi
 fi
 
-if [ -n "$FAKEPROD" ] && [ -n "$DEVELOPMENT" ]; then
-    usage "--fakeprod must not be given with --dev"
+if [ -z "${DEVELOPMENT}" ]; then
+    usage "--dev must be given"
 fi
-
-# TODO: standardize the naming convention for prod/dev configs
-if [ -n "${DEVELOPMENT}" ]; then
-    if [ "$CONFIG" = "qemu" ]; then
-        CONFIG_FILE="./configs/sdkconfig_${CONFIG}.defaults"
-    else
-        CONFIG_FILE="./configs/sdkconfig_dev_${CONFIG}.defaults"
-    fi
+if [ "$CONFIG" = "qemu" ]; then
+    CONFIG_FILE="./configs/sdkconfig_${CONFIG}.defaults"
 else
-    if [ "$CONFIG" = "qemu" ]; then
-        usage "--dev must be given for qemu"
-    fi
-    CONFIG_FILE="./configs/production/sdkconfig_${CONFIG}_prod.defaults"
+    CONFIG_FILE="./configs/sdkconfig_dev_${CONFIG}.defaults"
 fi
 if [ ! -f "$CONFIG_FILE" ]; then
     echo "error: config file $CONFIG_FILE does not exist" >&2
@@ -235,35 +223,6 @@ fi
 if [ -n "$UNAMALGAMATED" ]; then
     echo "updating config file for unamalgamated build ..."
     set_config CONFIG_AMALGAMATED_BUILD n
-fi
-if [ -n "$FAKEPROD" ]; then
-    echo "updating config file for fakeprod build ..."
-    # Sign with the non-secret fakeprod key so the unit can always
-    # be re-flashed with newly-signed firmware. A single signature is accepted
-    # (CONFIG_SECURE_BOOT_V2_MIN_SIGNATURES=1).
-    SIGNING_KEY="tools/fakeprod_v2.pem"
-    if [ ! -f "$SIGNING_KEY" ]; then
-        echo "error: fakeprod signing key $SIGNING_KEY not found" >&2
-        exit 1
-    fi
-    set_config CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES y
-    set_config CONFIG_SECURE_BOOT_SIGNING_KEY "\"$SIGNING_KEY\""
-    # Single in-tree key is sufficient for the dev unit
-    set_config CONFIG_SECURE_BOOT_V2_MIN_SIGNATURES 1
-    # Show panic backtraces instead of rebooting silently
-    remove_config CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT
-    set_config CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT y
-    # Development-mode flash encryption (re-flashable)
-    remove_config CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE
-    set_config CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT y
-    # Keep JTAG usable on the dev unit
-    set_config CONFIG_SECURE_BOOT_ALLOW_JTAG y
-    # Keep ROM download mode so esptool can still reflash the unit
-    remove_config CONFIG_SECURE_DISABLE_ROM_DL_MODE
-    # Skip the irreversible ROM-download-mode efuse write in ensure_boot_flags()
-    set_config CONFIG_JADE_FAKEPROD y
-    # Always enable debug mode in fakeprod
-    set_config CONFIG_DEBUG_MODE y
 fi
 if [ -n "$HEAPTRACE" ]; then
     echo "updating config file for heap tracing ..."

@@ -25,9 +25,6 @@ setup(
         'Blockstream',
         'Jade',
         'Hardware wallet',
-        'Bitcoin',
-        'BTC'
-        'Liquid',
     ],
     project_urls={
         'Documentation': 'https://github.com/Blockstream/Jade/README.md',
@@ -42,10 +39,6 @@ setup(
         'pyserial>=3.5.0,<4.0.0'
     ],
     extras_require={
-        'ble': [
-            'bleak==2.1.1',
-            'aioitertools==0.8.0'
-        ],
         'requests': [
             'requests>=2.26.0,<3.0.0'
         ]

@@ -1,42 +1,12 @@
 #!/usr/bin/env python
 
-import base64
-import json
 import click
 import functools
 import logging
 import os
-import sys
 import time
 
 from jadepy.jade import JadeAPI
-
-
-def h2b(hexdata):
-    if hexdata is None or isinstance(hexdata, (int, bool)):
-        return hexdata
-    if isinstance(hexdata, list):
-        return list(map(h2b, hexdata))
-    if isinstance(hexdata, dict):
-        return {k: h2b(v) for k, v in hexdata.items()}
-    return bytes.fromhex(hexdata)
-
-
-def b2h_impl(obj, leaf_fn):
-    if isinstance(obj, dict):
-        return {k: b2h_impl(v, leaf_fn) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [b2h_impl(v, leaf_fn) for v in obj]
-    if isinstance(obj, tuple):
-        return tuple(b2h_impl(v, leaf_fn) for v in obj)
-    return leaf_fn(obj)
-
-
-def b2h(result):
-    return b2h_impl(
-        result,
-        lambda v: bytes(v).hex() if isinstance(v, (bytes, bytearray)) else v
-    )
 
 
 class JadeClient:
@@ -46,8 +16,6 @@ class JadeClient:
     def __enter__(self):
         if self.device == 'libjade':
             self.jade = JadeAPI.create_libjade()
-        elif self.device.startswith('ble:'):
-            self.jade = JadeAPI.create_ble(serial_number=self.device[4:])
         else:
             self.jade = JadeAPI.create_serial(device=self.device)
         self.jade.connect()
@@ -97,7 +65,7 @@ class Bip32PathParamType(click.ParamType):
 @click.group()
 @click.option('--verbose', '-v', is_flag=True)
 @click.option('--device', default='tcp:localhost:30121',
-              help='Device address to connect to. Use ble:id for BLE')
+              help='Device address to connect to')
 @click.pass_context
 def cli(ctx, verbose, device):
     ctx.ensure_object(dict)
@@ -167,87 +135,7 @@ def set_pinserver(jade, url, alt_url, pubkey, certificate):
     click.echo(response)
 
 
-# ID
-
-@cli.command()
-@click.argument('path', type=Bip32PathParamType())
-@click.option('--network', default='testnet')
-@with_jade_client
-def get_xpub(jade, path, network):
-    xpub = jade.get_xpub(network, path)
-    click.echo(xpub)
-
-
-@cli.command()
-@click.argument('path', type=Bip32PathParamType())
-@click.argument('message')
-@click.option('--network')
-@with_jade_client
-def sign_message(jade, path, message, network):
-    b64sig = jade.sign_message(path, message)
-    click.echo(b64sig)
-
-
-# TX / PSBT
-
-@cli.command()
-@click.argument('tx')
-@click.argument('inputs')
-@click.argument('change')
-@click.option('--network', default='testnet')
-@with_jade_client
-def sign_tx(jade, tx, inputs, change, network):
-    tx_bytes = bytes.fromhex(tx)
-    inputs_obj = h2b(json.loads(inputs))
-    change_obj = h2b(json.loads(change))
-    result = jade.sign_tx(network, tx_bytes, inputs_obj, change_obj)
-    click.echo(json.dumps(b2h(result)))
-
-
-@cli.command()
-@click.argument('psbt')
-@click.option('--network', default='testnet')
-@with_jade_client
-def sign_psbt(jade, psbt, network):
-    result = jade.sign_psbt(network, base64.b64decode(psbt))
-    click.echo(base64.b64encode(result))
-
-
-# OTP
-
-@cli.command()
-@click.argument('name')
-@click.argument('uri')
-@click.option('--network', required=False)
-@with_jade_client
-def register_otp(jade, name, uri, network):
-    result = jade.register_otp(name, uri)
-    click.echo(result)
-
-
-@cli.command()
-@click.argument('name')
-@click.option('--network', required=False)
-@with_jade_client
-def get_otp_code(jade, name, network):
-    result = jade.get_otp_code(name)
-    click.echo(result)
-
-
-# UTILITY/DEBUG
-
-@cli.command()
-@click.argument('filename')
-@click.option('--check_qr', type=bool, default=False)
-@with_jade_client
-def capture_image_data(jade, filename, check_qr):
-    # NOTE: Requires a DEBUG firmware with CONFIG_RETURN_CAMERA_IMAGES
-    # enabled. Used for generating test case .dat image files.
-    result = jade.capture_image_data(check_qr)
-    with open(filename, 'wb') as f:
-        f.write(result)
-        click.echo(f'Image data written to {filename}')
-
+# DEBUG
 
 @cli.command()
 @click.argument('mnemonic')

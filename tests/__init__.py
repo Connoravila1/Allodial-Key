@@ -17,19 +17,10 @@ logger = logging.getLogger('jade.tests')
 
 # Default test mnemonics
 mnemonics = SimpleNamespace(**{
-    # Default mnemonic, used primarily for multisig tests
+    # Default mnemonic
     'default': 'fish inner face ginger orchard permit useful method fence \
 kidney chuckle party favorite sunset draw limb science crane oval letter \
 slot invite sadness banana',
-    # Default singlesig mnemonic
-    'singlesig': 'paddle puppy easily actor poet apart screen \
-drastic city front predict damp',
-    # Default singlesig seed (DOES NOT MATCH "singlesig" above)
-    # TODO: Update tests using this to use the mnemonic instead
-    'singlesig_seed': 'seed:b90e532426d0dc20fffe01037048c018e940300038b165c211915c672e07762c',
-    # Mnemonic used in identity tests
-    'identity': 'alcohol woman abuse must during monitor noble \
-actual mixed trade anger aisle',
     # Ensure the on-device cached mnemonic is reset before the test
     'reset': 'reset'
 })
@@ -103,7 +94,7 @@ def transport_is_not(targets):
     """
     targets = targets if isinstance(targets, (list, tuple)) else [targets]
     for t in targets:
-        assert t in ('libjade', 'serial', 'ble'), f'{t}'
+        assert t in ('libjade', 'serial'), f'{t}'
     return get_jade_config().transport not in targets
 
 
@@ -114,5 +105,5 @@ def transport_is(targets):
     """
     targets = targets if isinstance(targets, (list, tuple)) else [targets]
     for t in targets:
-        assert t in ('libjade', 'serial', 'ble'), f'{t}'
+        assert t in ('libjade', 'serial'), f'{t}'
     return get_jade_config().transport in targets

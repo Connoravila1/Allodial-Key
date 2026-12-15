@@ -6,8 +6,8 @@ It can be thought of as an emulated or virtual Jade device that runs using
 native code in the address space of the application linked to it.
 
 libjade exposes several RPC calls that allow an external program to read
-and write storage, fetch the screen contents, and push input events and
-camera images to/from the emulated device. These RPC calls mean that a libjade
+and write storage, fetch the screen contents, and push input events
+to/from the emulated device. These RPC calls mean that a libjade
 instance is NOT SECURE FROM EXTERNAL APPLICATIONS, and that SECRET DATA CAN
 BE READ FROM THE RUNNING FIRMWARE.
 
@@ -60,7 +60,7 @@ socket or tcp connection that the existing JadeAPI can connect to.
 
 An example GUI application is available in `libjade/gui.py`, allowing
 desktop interaction with a libjade instance for development and testing.
-GUI, NVS storage and camera support are available, in addition to a
+GUI and NVS storage support are available, in addition to a
 python console that allows the jade to be programmatically manipulated.
 
 To build and run the example, use:
@@ -73,7 +73,7 @@ Use `--help` to print other command line options.
 
 ## Status
 
-- All message handlers are implemented. OTA is untested.
+- All remaining message handlers are implemented.
 - GUI activities arising from the dashboard process are currently leaked.
 - Some operations that are expected to be constant-time are currently not.
 - Sensitive stack clearing is not implemented.
