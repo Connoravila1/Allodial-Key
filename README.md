@@ -10,7 +10,7 @@ and the qemu and libjade development targets.
 
 * DO NOT ATTEMPT TO BUILD/FLASH WITH OFFICIAL BLOCKSTREAM JADE HARDWARE UNITS
 
-What it adds: an authority signer. See [docs/AUTHORITY.md](docs/AUTHORITY.md)
+What it adds: a general key tree from a seed. See [docs/DESIGN.md](docs/DESIGN.md)
 for the design and [host/README.md](host/README.md) for the host tools and
 tests.
 
