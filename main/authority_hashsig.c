@@ -433,32 +433,147 @@ static void hs_h_msg(const uint8_t r[N], const uint8_t pk[AUTH_HS_PK_LEN], const
     *tree = (rest >> HP) & ((1u << (H - HP)) - 1);
 }
 
+// The hypertree in two halves that share nothing but the signature buffer,
+// whose regions they write are disjoint.  Low: the few-time layer, the trees
+// of layers 0..SPLIT-1 and the one-time signatures of layers 0..SPLIT.  High:
+// the trees of layers SPLIT..D-1 and the one-time signatures above SPLIT.
+// The second needs nothing from the first, so a two-core device runs them at
+// once; elsewhere they run one after the other.  Same bytes either way.
+#define SPLIT 2
+
+typedef struct {
+    const auth_hs_key_t* key;
+    hs_ctx_t x;
+    const uint8_t* md;
+    uint64_t tree;
+    uint32_t leaf;
+    uint8_t* sig;
+    uint8_t roots[D][N];
+} hs_job_t;
+
+static uint8_t* hs_layer_out(uint8_t* sig, unsigned layer)
+{
+    return sig + N + K * (A + 1) * N + layer * (L + HP) * N;
+}
+
+static void hs_layer_index(const hs_job_t* j, unsigned layer, uint64_t* tree, uint32_t* leaf)
+{
+    *leaf = layer ? (uint32_t)((j->tree >> (HP * (layer - 1))) & (LEAVES - 1)) : j->leaf;
+    *tree = j->tree >> (HP * layer);
+}
+
+static void hs_build(hs_job_t* j, unsigned layer)
+{
+    uint64_t t;
+    uint32_t lf;
+    hs_layer_index(j, layer, &t, &lf);
+    hs_layer_tree(j->key, &j->x, (uint8_t)layer, t, lf, hs_layer_out(j->sig, layer) + L * N, j->roots[layer]);
+}
+
+static void hs_wots_at(hs_job_t* j, unsigned layer, const uint8_t node[N])
+{
+    uint64_t t;
+    uint32_t lf;
+    hs_layer_index(j, layer, &t, &lf);
+    hs_wots_sign(j->key, &j->x, node, (uint8_t)layer, t, lf, hs_layer_out(j->sig, layer));
+}
+
+static void hs_high(hs_job_t* j)
+{
+    for (unsigned layer = SPLIT; layer < D; layer++) {
+        hs_build(j, layer);
+    }
+    for (unsigned layer = SPLIT + 1; layer < D; layer++) {
+        hs_wots_at(j, layer, j->roots[layer - 1]);
+    }
+}
+
+static void hs_low(hs_job_t* j)
+{
+    uint8_t froots[K * N], node[N];
+    hs_fors_sign(j->key, &j->x, j->md, j->tree, j->leaf, j->sig + N, froots);
+    hs_thash_at(&j->x, 0, j->tree, hs_FORS_ROOTS, j->leaf, 0, 0, froots, sizeof(froots), node);
+    for (unsigned layer = 0; layer < SPLIT; layer++) {
+        hs_build(j, layer);
+    }
+    hs_wots_at(j, 0, node);
+    for (unsigned layer = 1; layer <= SPLIT; layer++) {
+        hs_wots_at(j, layer, j->roots[layer - 1]);
+    }
+}
+
+#if defined(ESP_PLATFORM) && !defined(CONFIG_LIBJADE) && !defined(CONFIG_FREERTOS_UNICORE)
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
+#define HS_HELPER_STACK 4096
+
+typedef struct {
+    hs_job_t* job;
+    SemaphoreHandle_t done;
+} hs_helper_t;
+
+static void hs_helper(void* arg)
+{
+    hs_helper_t* h = arg;
+    hs_high(h->job);
+    xSemaphoreGive(h->done);
+    vTaskSuspend(NULL); // deleted by the signing task, which then wipes this stack
+}
+
+static void hs_run(hs_job_t* j)
+{
+    // Own stack and task block, so the one-time secrets left on the stack
+    // are wiped before the memory goes back to the heap
+    StackType_t* stack = heap_caps_malloc(HS_HELPER_STACK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    StaticTask_t* tcb = heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
+    hs_helper_t h = { .job = j, .done = done };
+    TaskHandle_t t = NULL;
+    if (stack && tcb && done) {
+        t = xTaskCreateStaticPinnedToCore(hs_helper, "hashsig", HS_HELPER_STACK, &h,
+            uxTaskPriorityGet(NULL), stack, tcb, 1 - xPortGetCoreID());
+    }
+    hs_low(j);
+    if (t) {
+        xSemaphoreTake(done, portMAX_DELAY);
+        while (eTaskGetState(t) != eSuspended) {
+            vTaskDelay(1);
+        }
+        vTaskDelete(t);
+    } else {
+        hs_high(j); // no second task: same work on this core
+    }
+    if (done) {
+        vSemaphoreDelete(done);
+    }
+    if (stack) {
+        memset(stack, 0, HS_HELPER_STACK);
+    }
+    free(stack);
+    free(tcb);
+}
+#else
+static void hs_run(hs_job_t* j)
+{
+    hs_low(j);
+    hs_high(j);
+}
+#endif
+
 void auth_hs_sign(const auth_hs_key_t* key, const uint8_t* msg, size_t msg_len, const uint8_t r[AUTH_HS_N],
     uint8_t sig[AUTH_HS_SIG_LEN])
 {
-    hs_ctx_t x;
-    memcpy(x.mid, key->mid, sizeof(x.mid));
-    uint8_t pk[AUTH_HS_PK_LEN], md[FORS_BYTES], node[N], roots[K * N];
-    uint64_t tree;
-    uint32_t leaf;
+    hs_job_t j = { .key = key, .sig = sig };
+    memcpy(j.x.mid, key->mid, sizeof(j.x.mid));
+    uint8_t pk[AUTH_HS_PK_LEN], md[FORS_BYTES];
     auth_hs_public(key, pk);
-    hs_h_msg(r, pk, msg, msg_len, md, &tree, &leaf);
-
-    uint8_t* out = sig;
-    memcpy(out, r, N);
-    out += N;
-    hs_fors_sign(key, &x, md, tree, leaf, out, roots);
-    out += K * (A + 1) * N;
-    hs_thash_at(&x, 0, tree, hs_FORS_ROOTS, leaf, 0, 0, roots, sizeof(roots), node);
-
-    for (uint8_t layer = 0; layer < D; layer++) {
-        hs_wots_sign(key, &x, node, layer, tree, leaf, out);
-        out += L * N;
-        hs_layer_tree(key, &x, layer, tree, leaf, out, node);
-        out += HP * N;
-        leaf = (uint32_t)(tree & (LEAVES - 1));
-        tree >>= HP;
-    }
+    hs_h_msg(r, pk, msg, msg_len, md, &j.tree, &j.leaf);
+    j.md = md;
+    memcpy(sig, r, N);
+    hs_run(&j);
 }
 
 bool auth_hs_verify(const uint8_t pk[AUTH_HS_PK_LEN], const uint8_t* msg, size_t msg_len, const uint8_t* sig,
@@ -500,4 +615,6 @@ bool auth_hs_verify(const uint8_t pk[AUTH_HS_PK_LEN], const uint8_t* msg, size_t
 #undef L
 #undef FORS_BYTES
 #undef LEAVES
+#undef SPLIT
+#undef HS_HELPER_STACK
 #undef hs_ROR
