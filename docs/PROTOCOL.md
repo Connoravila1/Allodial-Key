@@ -48,11 +48,14 @@ freely until something real depends on it.
 1. The recognizer sends its context and a challenge.
 2. The holder's computer builds the statement
 
-   `sign up everyday <everyday key> generation <g> challenge <challenge>`
+   `sign up everyday <everyday key> hash <hash-based owner key> generation <g> challenge <challenge>`
 
    and has the device sign it with the owner key for that context: the two
    owner signatures, plus the owner key pair.  The device shows the context
-   and the statement.
+   and the statement.  The hash-based owner key is named in the statement so
+   that the curve signature binds it: otherwise whoever relays the sign-up
+   could keep the curve signature and attach a hash key of their own, and
+   own the account once the curve is cut off.
 3. The recognizer checks the challenge, that no account exists for this
    owner key, and both signatures.  It stores the owner key pair, the
    everyday key and its generation.

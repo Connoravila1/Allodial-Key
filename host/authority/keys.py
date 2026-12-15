@@ -14,6 +14,7 @@ Every key signs as an x-only BIP340 key, untweaked.
 """
 
 import hashlib
+import os
 import unicodedata
 
 from .secp import G, N, hmac_sha512, parse_compressed, point_add, point_mul, ser_compressed, tagged_hash, \
@@ -31,6 +32,58 @@ def bip39_seed(mnemonic: str, passphrase: str = '') -> bytes:
     m = unicodedata.normalize('NFKD', ' '.join(mnemonic.split()))
     salt = unicodedata.normalize('NFKD', 'mnemonic' + passphrase)
     return hashlib.pbkdf2_hmac('sha512', m.encode(), salt.encode(), 2048)
+
+
+_WORDLIST = None
+WORDLIST_SHA256 = '2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda'  # libwally's english.txt
+
+
+def wordlist():
+    """The 2048 English BIP39 words, checked against the libwally file's hash."""
+    global _WORDLIST
+    if _WORDLIST is None:
+        with open(os.path.join(os.path.dirname(__file__), 'bip39-english.txt'), 'rb') as f:
+            raw = f.read()
+        if hashlib.sha256(raw).hexdigest() != WORDLIST_SHA256:
+            raise ValueError('bip39 wordlist does not match libwally')
+        words = raw.decode('ascii').split()
+        if len(words) != 2048:
+            raise ValueError('bad bip39 wordlist')
+        _WORDLIST = words
+    return _WORDLIST
+
+
+def _entropy_to_words(entropy: bytes):
+    bits = len(entropy) * 8
+    cs = bits // 32
+    v = (int.from_bytes(entropy, 'big') << cs) | (hashlib.sha256(entropy).digest()[0] >> (8 - cs))
+    wl = wordlist()
+    n = (bits + cs) // 11
+    return [wl[(v >> (11 * (n - 1 - i))) & 2047] for i in range(n)]
+
+
+def new_mnemonic(words: int = 12) -> str:
+    """A fresh random BIP39 mnemonic.  For tests: real seeds belong on the device."""
+    if words not in (12, 15, 18, 21, 24):
+        raise ValueError('words must be 12, 15, 18, 21 or 24')
+    return ' '.join(_entropy_to_words(os.urandom(words * 4 // 3)))
+
+
+def mnemonic_valid(mnemonic: str) -> bool:
+    """True if every word is in the English list and the checksum matches."""
+    try:
+        words = unicodedata.normalize('NFKD', mnemonic).split()
+        if len(words) not in (12, 15, 18, 21, 24):
+            return False
+        index = {w: i for i, w in enumerate(wordlist())}
+        v = 0
+        for w in words:
+            v = (v << 11) | index[w]
+        cs = len(words) // 3
+        entropy = (v >> cs).to_bytes((len(words) * 11 - cs) // 8, 'big')
+        return _entropy_to_words(entropy) == words
+    except (KeyError, ValueError, TypeError):
+        return False
 
 
 def master_key(seed: bytes):

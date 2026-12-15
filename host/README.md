@@ -12,6 +12,11 @@ Python 3.10+, standard library only.  The design is in
 | `authority/screen.py` | the device's pages, computed exactly as the firmware does |
 | `authority/ble.py` | Bluetooth LE transport: ATT over a kernel L2CAP socket, stdlib only |
 | `authority/device.py` | serial/BLE/TCP client; checks every key and both signatures, runs the anti-exfil exchange |
+| `authority/protocol.py` | the recognizer protocol's statements, challenge format and hash chain ([../docs/PROTOCOL.md](../docs/PROTOCOL.md)) |
+| `authority/recognizer.py` | the reference recognizer: verifies everything, stores public data only, optional JSON store |
+| `authority/holder.py` | the holder's side: `SoftwareHolder` (seed, tests only) and `DeviceHolder` (owner actions on the device) |
+| `authority/server.py` | the reference site: the protocol over HTTP on 127.0.0.1, plus a small client |
+| `authority/bip39-english.txt` | the BIP39 English word list (same bytes as libwally's, hash checked on load) |
 | `authority/cli.py` | command line (`python3 -m authority.cli --help`) |
 
 A walk through the tree with a device on USB, test seed loaded:
@@ -29,6 +34,26 @@ $C sign shop.example "Pay 40 USD"  # owner signatures on the device; the hash on
 $C verify-owner OWNER HASHKEY shop.example "Pay 40 USD" SIG authority-home/owner-signature.hashsig
 $C replace shop.example 1          # "the computer leaked": move to generation 1
 ```
+
+## Protocol
+
+Version 0 of the recognizer protocol, [../docs/PROTOCOL.md](../docs/PROTOCOL.md).  Run a site, then use
+the same CLI against it (`--url`); CONTEXT is the context you expect, and the holder refuses any other.
+Owner actions need the device; `--software-seed` does everything in software, for tests only.
+
+```
+python3 -m authority.server --context shop.example --port 8080 [--store FILE] [--cutoff UNIX_TIME]
+python3 -m authority.cli new-test-seed          # a fresh 12-word mnemonic, TEST ONLY
+C="python3 -m authority.cli --url http://127.0.0.1:8080 --software-seed 'MNEMONIC'"   # or --device ...
+$C signup shop.example
+$C signin shop.example
+$C contact shop.example me@example.org 1       # sequence must grow; address "none" removes it
+$C chain shop.example 1 100                    # register hash chain series 1, 100 values
+$C signin-chain shop.example
+$C replace shop.example 1                      # with --url: replace the everyday key on the server
+```
+
+The chain position and, for a software holder, the generation are kept in `--home`.
 
 ## Bluetooth LE (Linux)
 
@@ -55,6 +80,7 @@ device fails with an "insufficient encryption/authentication" error.
 ```
 ./tests/c/build.sh                       # C drivers for the message rules, pages and hash signature, ASan + UBSan
 python3 -m unittest tests.test_hashsig    # the firmware's hash signature matches the reference byte for byte
+python3 -m unittest tests.test_protocol   # the protocol: software holder, HTTP, persistence; with DEVICE set, a device too
 python3 -m unittest tests.test_crypto     # BIP340, BIP32, BIP39, anti-exfil vectors; the tree
 python3 -m unittest tests.test_message    # C and Python agree on rules and every page
 ./build/fuzz_message 1000000 1            # random requests through the page layout

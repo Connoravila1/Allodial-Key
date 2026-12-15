@@ -24,10 +24,25 @@ No device needed:
   verify-replace OWNER CONTEXT GENERATION NEWKEY SIG
                                         check a replacement
 
+Recognizer protocol (docs/PROTOCOL.md), against a server given by --url, e.g. one
+started with `python3 -m authority.server --context shop.example`.  CONTEXT is
+the context you expect the server to have: the holder refuses anything else.
+The owner actions need the device; or --software-seed "MNEMONIC" does it all in
+software (tests only).  Chain position and (software) generation are kept in --home.
+  signup CONTEXT                        create the account
+  signin CONTEXT                        sign in with the everyday key
+  replace CONTEXT GENERATION            (with --url) replace the everyday key on the server
+  contact CONTEXT ADDRESS SEQUENCE      set the contact address ("none" removes it)
+  chain CONTEXT SERIES LENGTH           register a hash chain
+  signin-chain CONTEXT                  sign in with the next chain value
+
+  new-test-seed                         print a fresh 12-word mnemonic (TEST ONLY)
+
 Every device command takes --wallet N (default 0).
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -35,8 +50,10 @@ import sys
 from . import keys as K
 from . import screen
 from .device import Device, DeviceError
+from .holder import DeviceHolder, HolderError, SoftwareHolder
 from .message import MessageError, check, message_hash, verify, verify_owner_message, verify_owner_replace
 from .secp import schnorr_sign, xonly_pubkey
+from .server import Client
 
 TEST_MNEMONIC = 'abandon ' * 11 + 'about'
 
@@ -92,6 +109,13 @@ class Home:
         except FileNotFoundError:
             raise SystemExit(f'no {name} in {self.path}: fetch it from the device first')
 
+    def load_optional(self, name: str) -> dict:
+        try:
+            with open(self._file(name)) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
     def watchonly(self, wallet: int):
         d = self.load(f'watchonly-{wallet}.json')
         return bytes.fromhex(d['chain_code']), bytes.fromhex(d['pubkey'])
@@ -101,12 +125,71 @@ class Home:
         return d['generation'], bytes.fromhex(d['chain_code']), bytes.fromhex(d['privkey'])
 
 
+PROTOCOL_COMMANDS = ('signup', 'signin', 'contact', 'chain', 'signin-chain')
+
+
+def run_protocol(a, home: Home) -> int:
+    if not a.url:
+        raise SystemExit('this command needs --url')
+    w = a.wallet
+    client = Client(a.url)
+    info = client.info()
+    dev = None
+    try:
+        if a.software_seed:
+            if not K.mnemonic_valid(a.software_seed):
+                raise SystemExit('the mnemonic is not valid (words or checksum)')
+            seed = K.bip39_seed(a.software_seed)
+            name = f'protocol-software-{w}-{hashlib.sha256(seed).hexdigest()[:8]}.json'
+            state = home.load_optional(name)
+            holder = SoftwareHolder(seed, w, state.get('generation', 0))
+        else:
+            name = f'protocol-{w}.json'
+            state = home.load_optional(name)
+            g, cc, k = home.everyday(w)
+            wo = home.watchonly(w) if os.path.exists(home._file(f'watchonly-{w}.json')) else None
+            dev = connect(a.device)
+            holder = DeviceHolder(dev, g, (cc, k), w, wo)
+            print('Approve on the device each page it shows.')
+        holder.chains = state.get('chains', {})
+        if a.cmd == 'signup':
+            req, body = 'signup', holder.signup(info, a.context)
+        elif a.cmd == 'signin':
+            req, body = 'signin', holder.signin(info, a.context)
+        elif a.cmd == 'replace':
+            req, body = 'replace', holder.replace(info, a.context, a.generation)
+        elif a.cmd == 'contact':
+            req, body = 'contact', holder.set_contact(info, a.context, a.address, a.sequence)
+        elif a.cmd == 'chain':
+            req, body = 'chain', holder.register_chain(info, a.context, a.series, a.length)
+        else:
+            req, body = 'signin-chain', holder.signin_chain(info, a.context)
+        reply = client.post(req, body)
+        print(json.dumps(reply))
+        if not reply.get('ok'):
+            return 1
+        out = {'chains': holder.chains}
+        if a.software_seed:
+            out['generation'] = holder.generation
+        elif a.cmd == 'replace':
+            home.save(f'everyday-{w}.json', {'wallet': w, 'generation': holder.generation,
+                                             'chain_code': holder.everyday[0].hex(),
+                                             'privkey': holder.everyday[1].hex()}, secret=True)
+        home.save(name, out)
+        return 0
+    finally:
+        if dev:
+            dev.close()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog='authority', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--device', default=os.environ.get('DEVICE', 'serial:/dev/ttyACM0'))
     p.add_argument('--home', default=os.environ.get('AUTHORITY_HOME', 'authority-home'))
     p.add_argument('--wallet', type=int, default=0)
+    p.add_argument('--url', help='recognizer server for the protocol commands, e.g. http://127.0.0.1:8080')
+    p.add_argument('--software-seed', metavar='MNEMONIC', help='protocol commands in software, from this mnemonic (tests only)')
     sub = p.add_subparsers(dest='cmd', required=True)
     sub.add_parser('info')
     sub.add_parser('unlock').add_argument('--network', default='mainnet')
@@ -120,6 +203,18 @@ def main(argv=None):
     s = sub.add_parser('replace')
     s.add_argument('context')
     s.add_argument('generation', type=int)
+    sub.add_parser('new-test-seed')
+    sub.add_parser('signup').add_argument('context')
+    sub.add_parser('signin').add_argument('context')
+    s = sub.add_parser('contact')
+    s.add_argument('context')
+    s.add_argument('address')
+    s.add_argument('sequence', type=int)
+    s = sub.add_parser('chain')
+    s.add_argument('context')
+    s.add_argument('series', type=int)
+    s.add_argument('length', type=int)
+    sub.add_parser('signin-chain').add_argument('context')
     sub.add_parser('address').add_argument('context')
     s = sub.add_parser('sign-everyday')
     s.add_argument('context')
@@ -138,6 +233,13 @@ def main(argv=None):
 
     try:
         # -- no device ---------------------------------------------------------
+        if a.cmd == 'new-test-seed':
+            print('TEST ONLY: this mnemonic was printed on a screen and typed into a computer.')
+            print('Never use it for anything of value; real seeds are made on the device.')
+            print(K.new_mnemonic(12))
+            return 0
+        if a.cmd in PROTOCOL_COMMANDS or (a.cmd == 'replace' and a.url):
+            return run_protocol(a, home)
         if a.cmd == 'verify':
             ok = verify(bytes.fromhex(a.pubkey), a.context, a.message, bytes.fromhex(a.sig))
             print('valid' if ok else 'INVALID')
@@ -227,7 +329,7 @@ def main(argv=None):
                 print(f'new everyday key {new.hex()}  (generation {a.generation})')
                 print(f'signature        {sig.sig.hex()}  (anti-exfil checked)')
                 print(f'hash signature   ({len(sig.hash_sig)} bytes, checked) in {out}')
-    except (DeviceError, MessageError, ValueError) as e:
+    except (DeviceError, MessageError, HolderError, ValueError, OSError) as e:
         print(f'refused: {e}')
         return 1
     return 0

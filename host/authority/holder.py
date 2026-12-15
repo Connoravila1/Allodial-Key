@@ -1,0 +1,210 @@
+"""The holder's side of the recognizer protocol (docs/PROTOCOL.md).
+
+Two backends, one interface.  Every request method takes `info` (the
+recognizer's `GET info` reply, or any dict with its 'context') and the
+context the caller expects, and refuses to sign anything unless that context
+is valid and equal (section 2: the context is what the person approves).
+Each returns the JSON request body for section 8's transport.
+
+  SoftwareHolder(seed)                            everything derived in software: tests only
+  DeviceHolder(device, generation, everyday)      owner actions on the device, everyday work in software
+
+State a holder keeps between calls: `generation` (the everyday key in use)
+and `chains` (context -> series, generation, position of the next value).
+Both change when a request body is built, before the recognizer has answered.
+"""
+
+import os
+
+from . import hashsig
+from . import keys as K
+from . import protocol as P
+from .message import context_valid, message_hash
+from .secp import schnorr_sign, xonly_pubkey
+
+
+class HolderError(ValueError):
+    pass
+
+
+class Holder:
+    wallet = 0
+    generation = 0
+
+    def __init__(self):
+        self.chains = {}
+
+    # backend ------------------------------------------------------------------
+    def _owner_keys(self, context: str):
+        """(owner key, hash-based owner key)"""
+        raise NotImplementedError
+
+    def _owner_pubkey(self, context: str) -> bytes:
+        return self._owner_keys(context)[0]
+
+    def _owner_sign(self, context: str, statement: str):
+        """(sig, hash_sig) by the owner key over the statement's hash"""
+        raise NotImplementedError
+
+    def _owner_replace(self, context: str, generation: int):
+        """(new everyday key, sig, hash_sig)"""
+        raise NotImplementedError
+
+    def _everyday_branch(self):
+        """(chain code, private key) of the current generation"""
+        raise NotImplementedError
+
+    # shared -------------------------------------------------------------------
+    def _everyday_seckey(self, context: str) -> bytes:
+        return K.everyday_seckey_from_branch(*self._everyday_branch(), context)
+
+    @staticmethod
+    def _check_context(info, expect: str) -> str:
+        context = info.get('context') if isinstance(info, dict) else None
+        if not context_valid(context):
+            raise HolderError('the recognizer gave no valid context')
+        if not context_valid(expect) or context != expect:
+            raise HolderError(f'context {context!r} is not the expected {expect!r}: not signing')
+        return context
+
+    @staticmethod
+    def _challenge(info) -> bytes:
+        try:
+            return P.hex_field(info.get('challenge'), P.CHALLENGE_LEN, 'challenge')
+        except P.ProtocolError as e:
+            raise HolderError(str(e))
+
+    def signup(self, info, expect: str) -> dict:
+        context = self._check_context(info, expect)
+        challenge = self._challenge(info)
+        everyday = xonly_pubkey(self._everyday_seckey(context))
+        owner, hash_owner = self._owner_keys(context)
+        statement = P.signup_statement(everyday, hash_owner, self.generation, challenge)
+        sig, hsig = self._owner_sign(context, statement)
+        return {'owner': owner.hex(), 'hash_owner': hash_owner.hex(), 'everyday': everyday.hex(),
+                'generation': self.generation, 'challenge': challenge.hex(), 'sig': sig.hex(),
+                'hash_sig': hsig.hex()}
+
+    def signin(self, info, expect: str) -> dict:
+        context = self._check_context(info, expect)
+        challenge = self._challenge(info)
+        sig = schnorr_sign(message_hash(context, P.signin_statement(challenge)), self._everyday_seckey(context),
+                           os.urandom(32))
+        return {'owner': self._owner_pubkey(context).hex(), 'challenge': challenge.hex(), 'sig': sig.hex()}
+
+    def replace(self, info, expect: str, new_generation: int) -> dict:
+        context = self._check_context(info, expect)
+        new, sig, hsig = self._owner_replace(context, new_generation)
+        body = {'owner': self._owner_pubkey(context).hex(), 'generation': new_generation, 'everyday': new.hex(),
+                'sig': sig.hex(), 'hash_sig': hsig.hex()}
+        self._moved_to(new_generation)
+        if xonly_pubkey(self._everyday_seckey(context)) != new:
+            raise HolderError('the new everyday branch does not match the replacement')
+        self.chains.pop(context, None)   # a chain belongs to one generation
+        return body
+
+    def _moved_to(self, generation: int):
+        self.generation = generation
+
+    def set_contact(self, info, expect: str, address: str, sequence: int) -> dict:
+        context = self._check_context(info, expect)
+        sig, hsig = self._owner_sign(context, P.contact_statement(address, sequence))
+        return {'owner': self._owner_pubkey(context).hex(), 'address': address, 'sequence': sequence,
+                'sig': sig.hex(), 'hash_sig': hsig.hex()}
+
+    def register_chain(self, info, expect: str, series: int, length: int) -> dict:
+        context = self._check_context(info, expect)
+        anchor = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
+        sig, hsig = self._owner_sign(context, P.chain_statement(self.generation, series, anchor, length))
+        self.chains[context] = {'series': series, 'generation': self.generation, 'position': length}
+        return {'owner': self._owner_pubkey(context).hex(), 'generation': self.generation, 'series': series,
+                'anchor': anchor.hex(), 'length': length, 'sig': sig.hex(), 'hash_sig': hsig.hex()}
+
+    def signin_chain(self, info, expect: str) -> dict:
+        context = self._check_context(info, expect)
+        st = self.chains.get(context)
+        if st is None or st['generation'] != self.generation:
+            raise HolderError('no chain registered for this generation')
+        if st['position'] < 1:
+            raise HolderError('chain used up: register a new series')
+        x0 = P.chain_seed(self._everyday_seckey(context), st['series'])
+        value = P.chain_value(x0, st['position'] - 1)
+        st['position'] -= 1
+        return {'owner': self._owner_pubkey(context).hex(), 'value': value.hex()}
+
+
+class SoftwareHolder(Holder):
+    """All keys derived from the BIP39 seed in software.  For tests and
+    experiments: a seed in a computer is what the device exists to avoid."""
+
+    def __init__(self, seed: bytes, wallet: int = 0, generation: int = 0):
+        super().__init__()
+        self.seed, self.wallet, self.generation = seed, wallet, generation
+        self._hash_keys = {}
+
+    def _hash_key(self, context: str):
+        if context not in self._hash_keys:
+            self._hash_keys[context] = K.owner_hash_key(self.seed, self.wallet, context)
+        return self._hash_keys[context]
+
+    def _owner_keys(self, context):
+        return K.owner_pubkey(self.seed, self.wallet, context), self._hash_key(context).public
+
+    def _owner_pubkey(self, context):
+        return K.owner_pubkey(self.seed, self.wallet, context)
+
+    def _sign_hash(self, context: str, h: bytes):
+        sig = schnorr_sign(h, K.owner_seckey(self.seed, self.wallet, context), os.urandom(32))
+        return sig, hashsig.sign(self._hash_key(context), h, os.urandom(hashsig.N))
+
+    def _owner_sign(self, context, statement):
+        return self._sign_hash(context, message_hash(context, statement))
+
+    def _owner_replace(self, context, generation):
+        new = K.everyday_pubkey(self.seed, self.wallet, generation, context)
+        return (new,) + self._sign_hash(context, K.replace_hash(context, generation, new))
+
+    def _everyday_branch(self):
+        return K.everyday_branch(self.seed, self.wallet, self.generation)
+
+
+class DeviceHolder(Holder):
+    """Owner actions on the device (device.Device); everyday signatures and
+    chains in software from the everyday branch the device gave this computer.
+    `watchonly` (chain code, public key), if given, lets sign-in and the
+    chain name the owner key without asking the device."""
+
+    def __init__(self, device, generation: int, everyday, wallet: int = 0, watchonly=None):
+        super().__init__()
+        self.device, self.wallet, self.generation = device, wallet, generation
+        self.everyday = everyday
+        self.watchonly = watchonly
+        self._keys = {}
+
+    def _owner_keys(self, context):
+        if context not in self._keys:
+            self._keys[context] = self.device.get_owner_keys(context, self.wallet)
+        return self._keys[context]
+
+    def _owner_pubkey(self, context):
+        if context not in self._keys and self.watchonly:
+            return K.owner_pubkey_from_watchonly(*self.watchonly, context)
+        return self._owner_keys(context)[0]
+
+    def _owner_sign(self, context, statement):
+        pk, hpk = self._owner_keys(context)
+        s = self.device.sign(context, statement, self.wallet, expect_pubkey=pk, expect_hash_pubkey=hpk)
+        return s.sig, s.hash_sig
+
+    def _owner_replace(self, context, generation):
+        pk, hpk = self._owner_keys(context)
+        new, s = self.device.replace(context, generation, self.wallet, expect_pubkey=pk, expect_hash_pubkey=hpk)
+        return new, s.sig, s.hash_sig
+
+    def _moved_to(self, generation):
+        # the device derives the new branch; take it, and check it is the key the device just signed for
+        self.everyday = self.device.get_everyday(generation, self.wallet)
+        self.generation = generation
+
+    def _everyday_branch(self):
+        return self.everyday
