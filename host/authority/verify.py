@@ -20,11 +20,15 @@ later grant can only add limits, never remove them.  The checks:
   * nothing has expired; no grant or key in the chain is revoked
   * if the verifier issued a challenge, the intent carries it; an intent id
     is accepted at most once
+  * if the verifier follows the user's seal chain (seal.py): nothing is
+    accepted while it is frozen, its revocations apply, and a key rotation
+    for this context replaces the older keys
 """
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
+from .seal import SealState, context_hash
 from .secp import schnorr_verify
 from .statement import GRANT, INTENT, Grant, Intent, StatementError, parse, statement_id
 
@@ -53,6 +57,7 @@ class Verifier:
     revoked_keys: Set[int] = field(default_factory=set)
     revoked_grants: Set[bytes] = field(default_factory=set)
     seen_intents: Set[bytes] = field(default_factory=set)
+    seal: Optional[SealState] = None  # the user's seal chain, kept current by the caller (SealState.follow)
 
     def enrol(self, pubkey: bytes, index: int = 0):
         if len(pubkey) != 32:
@@ -65,6 +70,21 @@ class Verifier:
     def revoke_grant(self, grant_id: bytes):
         self.revoked_grants.add(grant_id)
 
+    def _apply_seal(self):
+        st = self.seal
+        if st is None:
+            return
+        if st.frozen:
+            raise Rejected(f'seal chain frozen: {st.frozen}')
+        self.revoked_grants |= st.revoked
+        rot = st.rotations.get(context_hash(self.context))
+        if rot is not None:
+            index, key = rot
+            for old in list(self.root_keys):
+                if old < index:
+                    self.revoked_keys.add(old)
+            self.root_keys[index] = key
+
     def _root(self, index: int) -> bytes:
         if index not in self.root_keys:
             raise Rejected(f'no enrolled key #{index}')
@@ -74,6 +94,7 @@ class Verifier:
 
     def verify(self, intent_bytes: bytes, intent_sig: bytes, chain: List[Tuple[bytes, bytes]] = (),
                *, now: int, challenge: Optional[bytes] = None, consume: bool = True) -> Accepted:
+        self._apply_seal()
         try:
             intent = parse(intent_bytes)
         except StatementError as e:

@@ -96,10 +96,10 @@ class SealChain(unittest.TestCase):
         self.assertEqual(st.follow(self.chain, self.records_of(owner)), 1)
         self.assertIsNone(st.frozen)
         self.assertIn(statement_id(gdata), st.revoked)
-        for gid in st.revoked:
-            v.revoke_grant(gid)
-        with self.assertRaises(Rejected):
+        v.seal = st  # the verifier now follows the seal chain itself
+        with self.assertRaises(Rejected) as cm:
             v.verify(idata, isig, [(gdata, gsig)], now=1_900_000_000)
+        self.assertIn('revoked', str(cm.exception))
 
         # A second update: rotate the bank key to index 1
         new_pk = context_pubkey(SEED, CTX, 1)
@@ -108,6 +108,22 @@ class SealChain(unittest.TestCase):
         self.assertEqual(st.follow(self.chain, self.records_of(owner)), 1)
         self.assertEqual(st.rotations[context_hash(CTX)], (1, new_pk))
         self.assertEqual(st.record.seq, 2)
+
+        # The old bank key no longer works; the new one does
+        old = Intent(context=CTX, action='pay', fields=[('amount', '2')]).encode()
+        with self.assertRaises(Rejected) as cm:
+            v.verify(old, SoftwareKey(context_seckey(SEED, CTX)).sign(old), now=1_900_000_000)
+        self.assertIn('revoked', str(cm.exception))
+        new = Intent(context=CTX, action='pay', fields=[('amount', '3')], key_index=1).encode()
+        self.assertEqual(v.verify(new, SoftwareKey(context_seckey(SEED, CTX, 1)).sign(new),
+                                  now=1_900_000_000).root_index, 1)
+
+        # A frozen chain stops everything
+        st.frozen = 'test'
+        fresh = Intent(context=CTX, action='pay', fields=[('amount', '4')], key_index=1).encode()
+        with self.assertRaises(Rejected) as cm:
+            v.verify(fresh, SoftwareKey(context_seckey(SEED, CTX, 1)).sign(fresh), now=1_900_000_000)
+        self.assertIn('frozen', str(cm.exception))
 
     def test_forged_record_freezes(self):
         owner, st = self.new_owner()

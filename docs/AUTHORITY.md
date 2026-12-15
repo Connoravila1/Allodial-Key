@@ -248,9 +248,10 @@ transaction per update batch.
 - Plain Python crypto on the host is not constant time. It verifies public
   data and runs test or delegate keys; for delegate keys that matter, use a
   constant-time library.
-- The seal chain is host-only with software keys, and the verifier does not
-  yet consume seal state on its own; revocation reaches it only when the
-  caller applies what the seal chain reports.
+- The seal chain is host-only with software keys. A verifier given a
+  `SealState` applies it on every check (frozen: refuse everything;
+  revocations; key rotation for its context), but keeping that state
+  current (`SealState.follow`, which needs a Bitcoin node) is the caller's job.
 - Replay protection is in memory, per verifier instance. A verifier enforces
   its challenge only when it passes one.
 - ASCII lookalikes remain (`l` and `1`, `rn` and `m`).
