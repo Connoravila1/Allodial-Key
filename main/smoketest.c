@@ -1,7 +1,6 @@
 #ifndef AMALGAMATED_BUILD
 #include <esp_flash.h>
 
-#include "camera.h"
 #include "jade_assert.h"
 #include "power.h"
 #include "sensitive.h"
@@ -447,34 +446,6 @@ static void check_battery(void)
     }
 }
 
-static bool camera_cb(const size_t width, const size_t height, const uint8_t* data, const size_t len, void* ctx_data)
-{
-    JADE_ASSERT(data);
-    JADE_ASSERT(len);
-    JADE_ASSERT(ctx_data);
-
-    // Check image as expected
-    JADE_ASSERT(width == CAMERA_IMAGE_WIDTH);
-    JADE_ASSERT(height == CAMERA_IMAGE_HEIGHT);
-
-    // greyscale == 1 byte per pixel
-    JADE_ASSERT(len == width * height);
-
-    // Set 'returned' flag
-    bool* const ok = (bool*)ctx_data;
-    *ok = true;
-
-    return false; // ie. keep running camera
-}
-
-static void check_camera(void)
-{
-    // Run the camera task until the user quits
-    bool ok = false;
-    jade_camera_process_images(camera_cb, &ok, true, "Click front button", false, QR_GUIDE_HIDE, NULL, NULL, NULL);
-    JADE_ASSERT(ok); // Must have processed at least one good image
-}
-
 static void check_end(void)
 {
     // Create GUI object
@@ -507,7 +478,6 @@ void start_smoketest(void)
     check_battery();
     log_mem();
 
-    check_camera();
     check_end();
     log_mem();
 

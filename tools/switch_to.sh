@@ -5,7 +5,6 @@ set -e
 CONFIG=""
 ARCH=""
 DEVELOPMENT=""
-NORADIO=""
 FAKEPROD=""
 HEAPTRACE=""
 CI=""
@@ -25,11 +24,9 @@ function usage {
     echo "${0} jade|jade_v1_1|jade_v2|jade_v2c|qemu [OPTIONS]"
     echo "WARNING: THIS SCRIPT IS FOR JADE DEVELOPMENT ONLY";
     echo "JADE OPTIONS:"
-    echo "    --noradio    Disable Bluetooth support"
     echo "    --fakeprod    Prod-like build with secureboot (implies --debug)"
     echo "    --log        Enable logging"
     echo "    --log-cbor   Enable CBOR logging messages over the serial API"
-    echo "    --log-wifi   Enable text logging over WiFi"
     echo "JADE V2 OPTIONS:"
     echo "    --jtag       Enable JTAG debugging support"
     echo "QEMU OPTIONS:"
@@ -90,12 +87,10 @@ while true; do
         jade_v2c)   CONFIG=$1; ARCH="esp32s3"; shift ;;
         qemu)       CONFIG=$1; ARCH="esp32"; shift ;;
         --dev)      DEVELOPMENT="y"; shift ;;
-        --noradio)  NORADIO=1; shift ;;
         --fakeprod)  FAKEPROD=1; shift ;;
         --ci)       CI="1"; shift ;;
         --log)      LOG=uart; shift ;;
         --log-cbor) LOG=cbor; shift ;;
-        --log-wifi) LOG=wifi; shift ;;
         --debug)    DEBUG=1; shift ;;
         --heaptrace) HEAPTRACE=1; shift ;;
         --jtag)     JTAG=1; shift ;;
@@ -116,8 +111,8 @@ fi
 
 if [ "$CONFIG" = "qemu" ]; then
     # QEMU
-    if [ -n "$NORADIO" ] || [ "$LOG" = "wifi" ] || [ -n "$DEBUG" ] || [ -n "$JTAG" ]; then
-        usage "--[noradio|log-wifi|debug|jtag] must not be given for qemu"
+    if [ -n "$DEBUG" ] || [ -n "$JTAG" ]; then
+        usage "--[debug|jtag] must not be given for qemu"
     elif [ -n "$WEBDISPLAY" ] && [ -z "$PSRAM" ]; then
         usage "--[webdisplay|webdisplay-larger] require --psram"
     fi
@@ -166,41 +161,6 @@ idf.py clean && \
 echo "============================================"
 echo "using config file $CONFIG_FILE ..."
 cp "$CONFIG_FILE" sdkconfig.defaults
-if [ -n "$NORADIO" ]; then
-    echo "updating config file for noradio ..."
-    # remove settings (all)
-    remove_config CONFIG_BT_ENABLED
-    remove_config CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU
-    remove_config CONFIG_BT_NIMBLE_ENABLED
-    remove_config CONFIG_BT_NIMBLE_GAP_DEVICE_NAME_MAX_LEN
-    remove_config CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE
-    remove_config CONFIG_BT_NIMBLE_MAX_CONNECTIONS
-    remove_config CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL
-    remove_config CONFIG_BT_NIMBLE_NVS_PERSIST
-    remove_config CONFIG_BT_NIMBLE_ROLE_BROADCASTER
-    remove_config CONFIG_BT_NIMBLE_ROLE_CENTRAL
-    remove_config CONFIG_BT_NIMBLE_ROLE_OBSERVER
-    remove_config CONFIG_BT_NIMBLE_SM_LEGACY
-    remove_config CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME
-    # add settings (all)
-    set_config CONFIG_APP_NO_BLOBS y
-    set_config CONFIG_MBEDTLS_ECP_RESTARTABLE y
-    if [ "$CONFIG" = "jade" ] || [ "$CONFIG" = "jade_v1_1" ]; then
-        # remove settings (Jade v1.x)
-        remove_config CONFIG_BTDM_CTRL_BLE_MAX_CONN
-        remove_config CONFIG_BTDM_CTRL_FULL_SCAN_SUPPORTED
-        remove_config CONFIG_ESP_COEX_SW_COEXIST_ENABLE
-        # add settings (Jade v1.x)
-        set_config CONFIG_ESP_WIFI_IRAM_OPT n
-        set_config CONFIG_ESP_WIFI_RX_IRAM_OPT n
-    elif [ "$CONFIG" = "jade_v2" ] || [ "$CONFIG" = "jade_v2c" ]; then
-        # remove settings (Jade v2)
-        remove_config CONFIG_BT_NIMBLE_LOG_LEVEL_NONE
-    else
-        echo "error: unknown CONFIG: $CONFIG" >&2
-        exit 1
-    fi
-fi
 if [ -n "$CI" ]; then
     echo "updating config file for CI build ..."
     set_config CONFIG_DEBUG_UNATTENDED_CI y
@@ -211,41 +171,6 @@ if [ "$LOG" = "cbor" ]; then
     echo "updating config file for CBOR logging ..."
     set_config CONFIG_LOG_CBOR y
     LOG="uart" # Enable UART logging below
-elif [ "$LOG" = "wifi" ]; then
-    echo "updating config file for WIFI logging ..."
-    DEFAULT_SSID=""
-    DEFAULT_PASSWORD=""
-    SHOW_DEFAULT_SSID=""
-    SHOW_DEFAULT_PASSWORD=""
-    if have_cmd nmcli; then
-        WIFI_CONNECTED=$(nmcli -f type,state device status | awk '$1=="wifi" && $2=="connected"' || true)
-        if [ -n "$WIFI_CONNECTED" ]; then
-            WIFI_DETAILS=$(nmcli dev wifi show-password 2>/dev/null || true)
-            DEFAULT_SSID=$(echo "$WIFI_DETAILS" | grep "SSID:" | awk -F'SSID: ' '{print $2}')
-            SHOW_DEFAULT_SSID=" [${DEFAULT_SSID}]"
-            DEFAULT_PASSWORD=$(echo "$WIFI_DETAILS" | grep "Password:" | awk -F'Password: ' '{print $2}')
-            SHOW_DEFAULT_PASSWORD=" [${DEFAULT_PASSWORD}]"
-        fi
-    fi
-    DEFAULT_IP="192.168.1.100"
-    if have_cmd ip; then
-        DEFAULT_IP=$(ip addr show $(ip route | awk '/default/ { print $5 }') | grep "inet" | head -n 1 | awk '/inet/ {print $2}' | cut -d'/' -f1 | cut -d'.' -f1,2,3)
-        DEFAULT_IP="${DEFAULT_IP}.100"
-    fi
-    set_config CONFIG_LOG_WIFI y
-    read -r -p "Enter WIFI SSID${SHOW_DEFAULT_SSID}: " SSID
-    set_config CONFIG_WIFI_SSID "\"${SSID:-${DEFAULT_SSID}}\""
-    read -r -p "Enter WIFI Password${SHOW_DEFAULT_PASSWORD}: " PASSWORD
-    set_config CONFIG_WIFI_PASSWORD "\"${PASSWORD:-${DEFAULT_PASSWORD}}\""
-    read -r -p "Enter socket server IP [${DEFAULT_IP}]: " IP
-    set_config CONFIG_WIFI_LOGGER_IP "\"${IP:-${DEFAULT_IP}}\""
-    read -r -p "Enter socket server PORT [8888]: " PORT
-    set_config CONFIG_WIFI_LOGGER_PORT ${PORT:-8888}
-    LOG="uart" # Enable UART logging below
-    if [ $ARCH = "esp32" ]; then
-        #  On ESP32 we run out of IRAM with WIFI logging enabled
-        set_config CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH y
-    fi
 fi
 if [ "$LOG" = "uart" ]; then
     echo "updating config file for UART logging ..."
@@ -296,7 +221,6 @@ if [ -n "$PSRAM" ]; then
         # add settings
         set_config CONFIG_ESP_BROWNOUT_DET n
         set_config CONFIG_ESP_INT_WDT n
-        set_config CONFIG_HAS_CAMERA y
         set_config CONFIG_HTTPD_MAX_REQ_HDR_LEN 4096
         set_config CONFIG_HTTPD_WS_SUPPORT y
     fi

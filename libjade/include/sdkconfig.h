@@ -30,9 +30,6 @@
 #define CONFIG_DISPLAY_FULL_FRAME_BUFFER 1
 #define CONFIG_DISPLAY_FULL_FRAME_BUFFER_DOUBLE 1
 
-// libjade may have no camera, but supports the debug scan_qr message
-#define CONFIG_HAS_CAMERA 1
-
 #define CONFIG_IDF_FIRMWARE_CHIP_ID 0 // Needed to build
 
 #endif // _LIBJADE_SDKCONFIG_H_

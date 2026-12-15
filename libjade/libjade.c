@@ -44,15 +44,12 @@
 #include "managed_components/espressif__cbor/tinycbor/src/cborpretty.c"
 #include "managed_components/espressif__cbor/tinycbor/src/cborpretty_stdio.c"
 #include "managed_components/espressif__cbor/tinycbor/src/cbortojson.c"
-// Include the asset snapshot component sources
-#include "components/assets/assets_snapshot.c"
 // Include the miniz compression code.
 // This is a manually shortened version of the amalgamation from
 // https://github.com/richgel999/miniz with a couple of additional
 // patches for memory safety.
 #include "miniz.c"
-// Include the emulation of the o/s task/event/camera functions
-#include "esp_camera.c"
+// Include the emulation of the o/s task/event functions
 #include "esp_event.c"
 #include "task.c"
 // Include the esp32_deflate component
@@ -65,14 +62,6 @@
 #undef ESP_PLATFORM
 #include "components/esp32_deflate/deflate.c"
 
-// qrCode encoding/decoding
-#include "components/k_quirc/src/k_quirc.c"
-#include "components/k_quirc/src/k_quirc_decode.c"
-#include "components/k_quirc/src/k_quirc_identify.c"
-#include "components/k_quirc/src/k_quirc_version.c"
-// bspatch
-#include "components/esp32_bsdiff/bspatch.c"
-
 // abort is mapped to __wrap_abort in the firmware. This calls jade_abort,
 // which calls __real_abort, which we implement as calling (the real) abort
 static void __real_abort(void) { abort(); }
@@ -83,7 +72,6 @@ static void __real_abort(void) { abort(); }
 static int settimeofday_no_op(const void* yv, const void* tz) { return 0; }
 #define settimeofday settimeofday_no_op
 
-#include "main/camera.h"
 #include "main/display.h"
 #include "main/gui.h"
 
@@ -102,20 +90,6 @@ const char* locale_lang_with_fallback(const locale_multilang_string_t* str, jloc
 //
 // Stubs for code that does not apply to libjade or is not yet implemented
 //
-
-// Attestation
-bool attestation_can_be_initialised(void) { return true; }
-bool attestation_initialise(const char* privkey_pem, size_t privkey_pem_len, const char* ext_pubkey_pem,
-    size_t ext_pubkey_pem_len, const uint8_t* ext_signature, size_t ext_signature_len)
-{
-    return false;
-}
-bool attestation_sign_challenge(const uint8_t* challenge, size_t challenge_len, uint8_t* signature,
-    size_t signature_len, char* pubkey_pem, size_t pubkey_pem_len, size_t* pem_written, uint8_t* ext_signature,
-    size_t ext_signature_len, size_t* ext_sig_written)
-{
-    return false;
-}
 
 // main/idletimer.c
 void idletimer_init(void) {}
@@ -270,8 +244,6 @@ void libjade_start(void)
 
 void libjade_stop(void)
 {
-    // stop camera task (if running)
-    camera_stop();
     // Request the firmware to stop
     // the main firmware thread branches down various code paths depending on what activity the user
     // is doing, and in some of those code paths it may be waiting for an event with no timeout.
@@ -288,8 +260,6 @@ void libjade_stop(void)
     shared_in = NULL;
     vRingbufferDelete(serial_out);
     serial_out = NULL;
-    vRingbufferDelete(internal_out);
-    internal_out = NULL;
     vRingbufferDelete(libjade_out);
     libjade_out = NULL;
     _libjade_is_internal_msg = false;
@@ -427,14 +397,6 @@ void process_libjade_request(const cbor_msg_t* const ctx)
     } else if (IS_JADE_REQUEST("get_display_size")) {
         jade_process_reply_to_message_result(ctx, buf, sizeof(buf), &ctx->source, build_display_size_reply);
         return;
-    } else if (IS_JADE_REQUEST("set_camera_bytes")) {
-        const uint8_t* bytes = NULL;
-        size_t bytes_len = 0;
-        rpc_get_bytes_ptr("bytes", &params, &bytes, &bytes_len);
-        if (libjade_push_camera_frame(bytes, bytes_len)) {
-            jade_process_reply_to_message_ok_ex(ctx);
-            return;
-        }
     } else if (IS_JADE_REQUEST("get_nvs")) {
         uint8_t* output;
         size_t output_len;

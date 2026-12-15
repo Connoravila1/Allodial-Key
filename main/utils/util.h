@@ -101,27 +101,6 @@ static inline void map_string(char* s, int (*fnmap)(int))
     }
 }
 
-// The length of the required buffer to hold 'len' characters
-// with a nul-terminator injected every 'wordlen' characters, and
-// at the very end.  eg. for "abcdefhij\0" -> "abc\0def\0ghi\0j\0"
-#define SPLIT_TEXT_LEN(len, wordlen) (len + (len / wordlen) + 1)
-
-// Find 'word' in the first 'len' chars of 'str', case-insensitive
-char* strncasestr(const char* str, const char* word, size_t len);
-
-// Helper to copy text from one buffer to another, where the destination has terminators every
-// 'wordlen' chars, eg: "abcdefghi\0" -> "abc\0def\0ghi\0j\0"
-// output 'num_words' is number of 'words' written - eg. 4
-// output 'written' is number of bytes written, including all '\0's - eg. 14
-void split_text(
-    const char* src, size_t len, size_t wordlen, char* output, size_t output_len, size_t* num_words, size_t* written);
-
-// Parse a uint64 from a string. Allows leading zeros but no non-digit chars
-WARN_UNUSED_RESULT bool parse_uint64(const char* str, size_t str_len, uint64_t* value_out);
-
-// As for parse_uint64 but for 32 bit integers
-WARN_UNUSED_RESULT bool parse_uint32(const char* str, size_t str_len, uint32_t* value_out);
-
 // Bip32 path utils
 #define BIP32_MAX_CHILD_INDEX 0x7fffffff
 
@@ -141,16 +120,6 @@ static inline size_t path_get_unhardened_tail_index(const uint32_t* path, const 
     }
     return path_tail_start;
 }
-
-bool is_potential_green_user_path(const uint32_t* path, size_t path_len, uint32_t* subaccount_out);
-bool is_potential_green_recovery_path(const uint32_t* path, size_t path_len);
-bool is_potential_green_server_path(const uint32_t* path, size_t path_len, uint32_t* subaccount_out);
-
-// Helper function to convert a base32 string to binary, returns 0 on failure
-size_t base32_to_bin(const char* b32_str, size_t b32_str_len, uint8_t* bin, size_t bin_len);
-// Helper function to convert binary data to a base32 string, padding optional
-WARN_UNUSED_RESULT bool bin_to_base32(
-    const uint8_t* bin, size_t bin_len, char* b32_str, size_t b32_str_len, bool use_padding);
 
 // Add two uint64 values, returning false on overflow (leaving '*result' untouched)
 WARN_UNUSED_RESULT static inline bool checked_add_uint64(const uint64_t lhs, const uint64_t rhs, uint64_t* result)

@@ -70,21 +70,12 @@ gui_activity_t* make_restore_mnemonic_activity(const bool temporary_restore)
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     btn_data_t menubtns[] = { { .txt = "12 Words", .font = GUI_DEFAULT_FONT, .ev_id = BTN_RESTORE_MNEMONIC_12 },
-        { .txt = "24 Words", .font = GUI_DEFAULT_FONT, .ev_id = BTN_RESTORE_MNEMONIC_24 },
-        { .txt = "Scan QR", .font = GUI_DEFAULT_FONT, .ev_id = BTN_RESTORE_MNEMONIC_QR } };
+        { .txt = "24 Words", .font = GUI_DEFAULT_FONT, .ev_id = BTN_RESTORE_MNEMONIC_24 } };
 
-#ifdef CONFIG_HAS_CAMERA
-    const size_t nbtns = 3;
-    const size_t selected = temporary_restore ? 2 : 0;
-#else
-    const size_t nbtns = 2;
-    const size_t selected = 0;
-#endif
+    gui_activity_t* const act = make_menu_activity("Restore Wallet", hdrbtns, 2, menubtns, 2);
 
-    gui_activity_t* const act = make_menu_activity("Restore Wallet", hdrbtns, 2, menubtns, nbtns);
-
-    // Set the initially selected item to the '12 words' or 'Scan QR' buttons
-    gui_set_activity_initial_selection(menubtns[selected].btn);
+    // Set the initially selected item to the '12 words' button
+    gui_set_activity_initial_selection(menubtns[0].btn);
 
     return act;
 }
@@ -107,22 +98,6 @@ gui_activity_t* make_restore_mnemonic_method_activity(const size_t nwords)
 
     gui_activity_t* const act = make_menu_activity("Entry Method", hdrbtns, 2, menubtns, 2);
     gui_set_activity_initial_selection(menubtns[0].btn);
-    return act;
-}
-
-gui_activity_t* make_bip85_mnemonic_words_activity(void)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BIP85_EXIT },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    btn_data_t menubtns[] = { { .txt = "12 Words", .font = GUI_DEFAULT_FONT, .ev_id = BTN_BIP85_12_WORDS },
-        { .txt = "24 Words", .font = GUI_DEFAULT_FONT, .ev_id = BTN_BIP85_24_WORDS } };
-
-    gui_activity_t* const act = make_menu_activity("BIP85", hdrbtns, 2, menubtns, 2);
-
-    // Set the initially selected item to the '12 words' button
-    gui_set_activity_initial_selection(menubtns[0].btn);
-
     return act;
 }
 
@@ -378,9 +353,6 @@ gui_activity_t* make_enter_wordlist_word_activity(gui_view_node_t** titletext, c
 
 gui_activity_t* make_calculate_final_word_activity(void)
 {
-    btn_data_t hdrbtns[] = { { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_MNEMONIC_FINAL_WORD_HELP } };
-
     const char* message[] = { "Enter existing word", "or display possible", "options?" };
 
     btn_data_t ftrbtns[] = { { .txt = "Existing",
@@ -392,7 +364,7 @@ gui_activity_t* make_calculate_final_word_activity(void)
             .ev_id = BTN_MNEMONIC_FINAL_WORD_CALCULATE,
             .borders = GUI_BORDER_TOPLEFT } };
 
-    gui_activity_t* const act = make_show_message_activity(message, 3, "Final Word", hdrbtns, 2, ftrbtns, 2);
+    gui_activity_t* const act = make_show_message_activity(message, 3, "Final Word", NULL, 0, ftrbtns, 2);
 
     // Select 'Existing' button by default
     gui_set_activity_initial_selection(ftrbtns[0].btn);
@@ -424,124 +396,6 @@ gui_activity_t* make_confirm_passphrase_activity(const char* passphrase, gui_vie
     btn_data_t ftrbtns[] = { { .txt = "No", .font = GUI_DEFAULT_FONT, .ev_id = BTN_NO, .borders = GUI_BORDER_TOPRIGHT },
         { .txt = "Yes", .font = GUI_DEFAULT_FONT, .ev_id = BTN_YES, .borders = GUI_BORDER_TOPLEFT } };
     add_buttons(vsplit, UI_ROW, ftrbtns, 2);
-
-    return act;
-}
-
-gui_activity_t* make_export_qr_overview_activity(const Icon* icon, const bool initial)
-{
-    JADE_ASSERT(icon);
-
-    gui_activity_t* const act = gui_make_activity();
-
-    gui_view_node_t* hsplit;
-    gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 45, 55);
-    gui_set_parent(hsplit, act->root_node);
-
-    // lhs - text
-    gui_view_node_t* vsplit;
-    gui_make_vsplit(&vsplit, GUI_SPLIT_RELATIVE, 4, 20, 30, 25, 25);
-    gui_set_parent(vsplit, hsplit);
-
-    // rhs - icon
-    gui_view_node_t* icon_bg;
-    gui_make_fill(&icon_bg, TFT_DARKGREY, FILL_PLAIN, hsplit);
-
-    gui_view_node_t* node;
-    gui_make_icon(&node, icon, TFT_BLACK, &TFT_LIGHTGREY);
-    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_set_parent(node, icon_bg);
-
-    // First row, header, just a back button initially, a back and next button if looping round
-    btn_data_t hdrbtns[]
-        = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_QR_EXPORT_PREV, .borders = GUI_BORDER_ALL },
-              { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE }, // spacer
-              { .txt = NULL, .font = JADE_SYMBOLS_16x16_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    if (!initial) {
-        hdrbtns[2].txt = ">";
-        hdrbtns[2].ev_id = BTN_QR_EXPORT_NEXT;
-        hdrbtns[2].borders = GUI_BORDER_ALL;
-    }
-
-    add_buttons(vsplit, UI_ROW, hdrbtns, 3);
-
-    // Second/third rows, message
-    gui_make_text(&node, initial ? "Draw" : "SeedQR", TFT_WHITE);
-    gui_set_parent(node, vsplit);
-    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_BOTTOM);
-    gui_make_text(&node, initial ? "SeedQR" : "template", TFT_WHITE);
-    gui_set_parent(node, vsplit);
-    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_TOP);
-
-    btn_data_t ftrbtn
-        = { .txt = "Start", .font = GUI_DEFAULT_FONT, .ev_id = BTN_QR_EXPORT_NEXT, .borders = GUI_BORDER_TOP };
-    if (!initial) {
-        // Just a 'Start' button
-        ftrbtn.txt = "Done";
-        ftrbtn.ev_id = BTN_QR_EXPORT_DONE;
-    }
-    add_buttons(vsplit, UI_ROW, &ftrbtn, 1);
-
-    // Select 'Start'/Done button by default
-    gui_set_activity_initial_selection(ftrbtn.btn);
-
-    return act;
-}
-
-gui_activity_t* make_export_qr_fragment_activity(
-    const Icon* icon, gui_view_node_t** icon_node, gui_view_node_t** label_node)
-{
-    JADE_ASSERT(icon);
-    JADE_INIT_OUT_PPTR(icon_node);
-    JADE_INIT_OUT_PPTR(label_node);
-
-    gui_activity_t* const act = gui_make_activity();
-    gui_view_node_t* node;
-
-    gui_view_node_t* hsplit;
-    gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 45, 55);
-    gui_set_parent(hsplit, act->root_node);
-
-    // lhs - text
-    gui_view_node_t* vsplit;
-    gui_make_vsplit(&vsplit, GUI_SPLIT_RELATIVE, 5, 20, 20, 18, 16, 26);
-    gui_set_parent(vsplit, hsplit);
-
-    // rhs - icon
-    gui_make_fill(&node, TFT_DARKGREY, FILL_PLAIN, hsplit);
-
-    gui_make_icon(icon_node, icon, TFT_BLACK, &TFT_LIGHTGREY);
-    gui_set_align(*icon_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_set_parent(*icon_node, node);
-
-    // First row, header, just back and forward buttons
-    btn_data_t hdrbtns[]
-        = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_QR_EXPORT_PREV, .borders = GUI_BORDER_ALL },
-              { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
-              { .txt = ">", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_QR_EXPORT_NEXT, .borders = GUI_BORDER_ALL } };
-    add_buttons(vsplit, UI_ROW, hdrbtns, 3);
-
-    // Second row, grid ref
-    gui_make_fill(&node, TFT_BLACK, FILL_PLAIN, vsplit);
-
-    gui_make_text(label_node, "", TFT_WHITE);
-    gui_set_align(*label_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_set_parent(*label_node, node);
-
-    // third/fourth/fifth rows, message
-    gui_make_text(&node, "Draw", TFT_WHITE);
-    gui_set_parent(node, vsplit);
-    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_BOTTOM);
-    gui_make_text(&node, "SeedQR", TFT_WHITE);
-    gui_set_parent(node, vsplit);
-    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_make_text(&node, "template", TFT_WHITE);
-    gui_set_parent(node, vsplit);
-    gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_TOP);
-
-    // Select 'Next' button by default
-    gui_set_activity_initial_selection(hdrbtns[2].btn);
 
     return act;
 }

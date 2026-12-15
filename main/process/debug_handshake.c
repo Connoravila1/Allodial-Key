@@ -136,10 +136,6 @@ void debug_handshake(void* process_ptr)
     JADE_ASSERT(res == 0);
     res = sodium_memcmp(&keydata.xpriv, &keychain_get()->xpriv, sizeof(keydata.xpriv));
     JADE_ASSERT(res == 0);
-    res = sodium_memcmp(keydata.gaservice_path, keychain_get()->gaservice_path, sizeof(keydata.gaservice_path));
-    JADE_ASSERT(res == 0);
-    res = crypto_verify_64(keydata.master_unblinding_key, keychain_get()->master_unblinding_key);
-    JADE_ASSERT(res == 0);
 
     JADE_ASSERT(keychain_has_pin());
     JADE_ASSERT(storage_get_counter() == 3);

@@ -11,30 +11,18 @@
 
 #include "display.h"
 
-#include "ble/ble.h"
 #include "button_events.h"
 #include "gui.h"
 #include "idletimer.h"
 #include "jade_assert.h"
 #include "jade_tasks.h"
 #include "power.h"
-#include "qrcode.h"
 #include "random.h"
 #include "serial.h"
 #include "storage.h"
 #include "utils/event.h"
 #include "utils/malloc_ext.h"
 #include "utils/util.h"
-
-// A genuine production v2 Jade may be awaiting mandatory attestation data
-#if defined(CONFIG_BOARD_TYPE_JADE_V2_ANY) && defined(CONFIG_SECURE_BOOT)                                              \
-    && defined(CONFIG_SECURE_BOOT_V2_ALLOW_EFUSE_RD_DIS) && !defined(CONFIG_JADE_FAKEPROD)
-#include "attestation/attestation.h"
-static inline bool gui_awaiting_attestation_data(void) { return !attestation_initialised(); }
-#else
-// Jade v1.x, diy, and fakeprod devices are never awaiting mandatory attestation data
-static inline bool gui_awaiting_attestation_data(void) { return false; }
-#endif
 
 ESP_EVENT_DEFINE_BASE(GUI_BUTTON_EVENT);
 ESP_EVENT_DEFINE_BASE(GUI_EVENT);
@@ -86,13 +74,6 @@ static volatile bool gui_task_running = false;
 // and which gui highlight colour is in use
 static gui_event_t gui_click_event = GUI_FRONT_CLICK_EVENT;
 static color_t gui_highlight_color = 0;
-static const color_t gui_qrcode_colors[5] = { 0xa210, 0x494a, 0xef7b, 0x18c6, 0xffff };
-#ifdef CONFIG_IDF_TARGET_ESP32S3
-// V2 QR codes scan better with a higher contrast background
-static uint8_t gui_qrcode_color_idx = 4;
-#else
-static uint8_t gui_qrcode_color_idx = 1;
-#endif
 static bool gui_orientation_flipped = false;
 
 // status bar
@@ -102,12 +83,10 @@ struct {
     gui_view_node_t* title;
     gui_view_node_t* battery_text;
     gui_view_node_t* usb_text;
-    gui_view_node_t* ble_text;
+    gui_view_node_t* spare_text;
 
     uint8_t last_battery_val;
     bool last_usb_val;
-    bool last_ble_val;
-    bool last_ble_connected;
     uint8_t battery_update_counter;
 
     TaskHandle_t task_handle;
@@ -206,13 +185,10 @@ static void make_status_bar(void)
     gui_set_align(status_bar.usb_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(status_bar.usb_text, status_parent);
 
-#ifdef CONFIG_BT_ENABLED
-    gui_make_text_font(&status_bar.ble_text, "E", TFT_DARKGREY, JADE_SYMBOLS_16x16_FONT);
-#else
-    gui_make_text_font(&status_bar.ble_text, "", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
-#endif
-    gui_set_align(status_bar.ble_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_set_parent(status_bar.ble_text, status_parent);
+    // Empty placeholder - keeps the status bar column layout unchanged
+    gui_make_text_font(&status_bar.spare_text, "", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
+    gui_set_align(status_bar.spare_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(status_bar.spare_text, status_parent);
 
     gui_make_text_font(&status_bar.battery_text, "0", TFT_WHITE, JADE_SYMBOLS_16x32_FONT);
     gui_set_align(status_bar.battery_text, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
@@ -259,17 +235,6 @@ void gui_set_highlight_color(const uint8_t theme)
         gui_highlight_color = GUI_BLOCKSTREAM_HIGHTLIGHT_DEFAULT; // jade green
         break;
     }
-}
-
-color_t gui_get_qrcode_color(void) { return gui_qrcode_colors[gui_qrcode_color_idx]; }
-
-void gui_next_qrcode_color(void)
-{
-    uint8_t idx = gui_qrcode_color_idx + 1;
-    if (idx >= sizeof(gui_qrcode_colors) / sizeof(gui_qrcode_colors[0])) {
-        idx = 0; // wrap around
-    }
-    gui_qrcode_color_idx = idx;
 }
 
 bool gui_get_flipped_orientation(void) { return gui_orientation_flipped; }
@@ -991,7 +956,6 @@ DEFINE_GUI_NODE_TYPE(fill)
 DEFINE_GUI_NODE_TYPE(button)
 DEFINE_GUI_NODE_TYPE(icon)
 DEFINE_GUI_NODE_TYPE(picture)
-DEFINE_GUI_NODE_TYPE(qrguide)
 
 // destructor for {v,h}split nodes
 static void free_view_node_split_data(struct view_node_split_data* data) { free(data->values); }
@@ -1066,7 +1030,6 @@ void free_view_node(gui_view_node_t* node)
         break;
     case FILL:
     case BUTTON:
-    case QRGUIDE:
     case STATIC_PICTURE:
         /* No-op */
         break;
@@ -1252,17 +1215,6 @@ void gui_make_icon(gui_view_node_t** ptr, const Icon* icon, color_t color, const
     data->icon_type = ICON_PLAIN;
 }
 
-void gui_make_qrguide(gui_view_node_t** ptr, color_t color)
-{
-    JADE_INIT_OUT_PPTR(ptr);
-
-    *ptr = gui_alloc_qrguide();
-    make_view_node(*ptr, QRGUIDE);
-    struct view_node_qrguide_data* data = node_get_qrguide_data(*ptr);
-
-    data->color = color;
-}
-
 static bool icon_animation_frame_callback(gui_view_node_t* node, void* extra_args)
 {
     // no node, invalid node, not yet rendered...
@@ -1320,12 +1272,6 @@ void gui_make_icon_animation(gui_view_node_t** ptr, gui_view_node_t* parent, col
     if (num_icons > 1) {
         push_updatable(*ptr, icon_animation_frame_callback, NULL);
     }
-}
-
-void gui_set_icon_to_qr(gui_view_node_t* node)
-{
-    JADE_ASSERT(node && node->kind == ICON);
-    node_get_icon_data(node)->icon_type = ICON_QR;
 }
 
 void gui_make_picture(gui_view_node_t** ptr, const Picture* picture)
@@ -1984,8 +1930,6 @@ static void render_fill(gui_view_node_t* node)
         color = node->is_selected ? data->selected_color : data->color;
     } else if (data->fill_type == FILL_HIGHLIGHT) {
         color = gui_get_highlight_color();
-    } else if (data->fill_type == FILL_QR) {
-        color = gui_get_qrcode_color();
     } else {
         JADE_ASSERT(false); // Unknown fill type
     }
@@ -2113,9 +2057,6 @@ static void render_icon(gui_view_node_t* node)
         if (data->icon_type == ICON_PLAIN) {
             color = node->is_selected ? data->selected_color : data->color;
             bg_color = data->bg_color;
-        } else if (data->icon_type == ICON_QR) {
-            color = node->is_selected ? data->selected_color : data->color;
-            bg_color = gui_get_qrcode_color();
         } else {
             JADE_ASSERT(false); // Unknown fill type
         }
@@ -2142,101 +2083,6 @@ static void render_picture(gui_view_node_t* node)
     if (data->picture) {
         display_picture(data->picture, resolve_halign(0, data->halign), resolve_valign(0, data->valign), cs);
     }
-
-    // Draw any children directly over the current node
-    if (node->child) {
-        render_node(node->child, cs);
-    }
-}
-
-// render a qrguide to screen
-static void render_qrguide(gui_view_node_t* node)
-{
-    JADE_ASSERT(node && node->kind == QRGUIDE);
-
-    const dispWin_t* const cs = &node->padded_constraints;
-
-    // guide dimensions
-    const uint16_t gwidth = 2;
-    const uint16_t glength = 30;
-    const uint16_t gnubbin = 2;
-
-    // The camera activity puts a vsplit (header/middle/footer bands) directly
-    // under this node, and an hsplit (back/spacer/help button columns) under
-    // its header band - see make_camera_activity().  Read the real proportions
-    // from those sibling nodes rather than hardcoding a copy of them, so this
-    // can't go stale if that layout ever changes.  The bottom band may hold a
-    // progress bar, and the top band holds the exit and help/click buttons, in
-    // the outer columns of its hsplit.  On portrait displays keep the guide
-    // clear of both.  On landscape displays the guide spans the full height,
-    // with the bands drawn over it, as it always has.
-    const uint16_t width = cs->x2 - cs->x1;
-    const uint16_t full_height = cs->y2 - cs->y1;
-
-    uint16_t top_band = 0;
-    uint16_t bottom_band = 0;
-    uint16_t hbtn = 0;
-    if (full_height > width && node->child && node->child->kind == VSPLIT) {
-        const struct view_node_split_data* vdata = node_get_split_data(node->child);
-        if (vdata->parts == 3) {
-            top_band = get_step(vdata->kind, full_height, vdata->values[0]);
-            bottom_band = get_step(vdata->kind, full_height, vdata->values[2]);
-
-            gui_view_node_t* const header = node->child->child;
-            if (header && header->kind == HSPLIT) {
-                const struct view_node_split_data* hdata = node_get_split_data(header);
-                if (hdata->parts == 3) {
-                    hbtn = get_step(hdata->kind, width, hdata->values[0]);
-                }
-            }
-        }
-    }
-
-    // Largest square that fits clear of the bottom band ...
-    uint16_t height = full_height - bottom_band;
-    uint16_t square_size = min_u16(width, height);
-    uint16_t voffset = 0;
-
-    // ... and clear of the header buttons, if it would otherwise reach them
-    if ((width - square_size) / 2 < hbtn) {
-        height = full_height - top_band - bottom_band;
-        square_size = min_u16(width, height);
-        voffset = top_band;
-    }
-#if defined(CONFIG_BOARD_TYPE_JADE_V1_ANY)
-    // guides 9% inset
-    const uint16_t inset = square_size / 11;
-#else
-    // guides 3% inset
-    const uint16_t inset = square_size / 30;
-#endif
-    // guide boundaries
-    const uint16_t left = cs->x1 + (width - square_size) / 2 + inset;
-    const uint16_t right = cs->x2 - (width - square_size) / 2 - inset;
-    const uint16_t top = cs->y1 + voffset + (height - square_size) / 2 + inset;
-    const uint16_t bottom = cs->y2 - bottom_band - (height - square_size) / 2 - inset;
-
-    const struct view_node_qrguide_data* data = node_get_qrguide_data(node);
-    // top-left
-    display_fill_rect(left, top, gwidth, glength, data->color);
-    display_fill_rect(left, top, glength, gwidth, data->color);
-    display_fill_rect(left + glength, top, gnubbin, gwidth / 2, data->color);
-    display_fill_rect(left, top + glength, gwidth / 2, gnubbin, data->color);
-    // top-right
-    display_fill_rect(right - gwidth, top, gwidth, glength, data->color);
-    display_fill_rect(right - glength, top, glength, gwidth, data->color);
-    display_fill_rect(right - glength - gnubbin, top, gnubbin, gwidth / 2, data->color);
-    display_fill_rect(right - gwidth / 2, top + glength, gwidth / 2, gnubbin, data->color);
-    // bottom-left
-    display_fill_rect(left, bottom - glength, gwidth, glength, data->color);
-    display_fill_rect(left, bottom - gwidth, glength, gwidth, data->color);
-    display_fill_rect(left + glength, bottom - gwidth / 2, gnubbin, gwidth / 2, data->color);
-    display_fill_rect(left, bottom - glength - gnubbin, gwidth / 2, gnubbin, data->color);
-    // bottom-right
-    display_fill_rect(right - gwidth, bottom - glength, gwidth, glength, data->color);
-    display_fill_rect(right - glength, bottom - gwidth, glength, gwidth, data->color);
-    display_fill_rect(right - glength - gnubbin, bottom - gwidth / 2, gnubbin, gwidth / 2, data->color);
-    display_fill_rect(right - gwidth / 2, bottom - glength - gnubbin, gwidth / 2, gnubbin, data->color);
 
     // Draw any children directly over the current node
     if (node->child) {
@@ -2324,9 +2170,6 @@ static void repaint_node(gui_view_node_t* node)
     case STATIC_PICTURE:
         render_picture(node);
         break;
-    case QRGUIDE:
-        render_qrguide(node);
-        break;
     }
 }
 
@@ -2378,23 +2221,6 @@ static bool update_status_bar(const bool force_redraw)
     // since we don't want to redraw each update individually, but rather
     // capture in a single repaint after all nodes are updated.
     if ((status_bar.battery_update_counter % 10) == 0) {
-#ifdef CONFIG_BT_ENABLED
-        const bool new_ble = ble_enabled();
-        const bool new_ble_connected = ble_connected();
-#else
-        const bool new_ble = false;
-        const bool new_ble_connected = false;
-#endif
-
-        if (new_ble != status_bar.last_ble_val || new_ble_connected != status_bar.last_ble_connected) {
-            status_bar.last_ble_val = new_ble;
-            status_bar.last_ble_connected = new_ble_connected;
-
-            update_text_node_text(status_bar.ble_text, new_ble_connected ? "Q" : "E");
-            gui_set_color(status_bar.ble_text, new_ble_connected ? TFT_WHITE : TFT_DARKGREY);
-            status_bar.updated = true;
-        }
-
         const bool new_usb = usb_is_powered();
         if (new_usb != status_bar.last_usb_val) {
             status_bar.last_usb_val = new_usb;
@@ -3112,17 +2938,14 @@ gui_activity_t* gui_display_splash(void)
     gui_activity_t* const act = gui_make_activity();
     gui_view_node_t* splash_node = NULL;
 
-    // Blank screen while awaiting attestation data upload
-    if (!gui_awaiting_attestation_data()) {
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY
-        Picture* const pic = get_picture(splashstart, splashend);
-        gui_make_picture(&splash_node, pic);
+    Picture* const pic = get_picture(splashstart, splashend);
+    gui_make_picture(&splash_node, pic);
 #else
-        gui_make_text(&splash_node, "Jade DIY", TFT_WHITE);
+    gui_make_text(&splash_node, "Jade DIY", TFT_WHITE);
 #endif
-        gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-        gui_set_parent(splash_node, act->root_node);
-    }
+    gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(splash_node, act->root_node);
 
     // set the current activity and draw it on screen
     gui_set_current_activity(act);

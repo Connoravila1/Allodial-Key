@@ -184,7 +184,7 @@ struct view_node_split_data {
     uint8_t parts;
 };
 
-enum __attribute__((__packed__)) fill_node_kind { FILL_PLAIN, FILL_HIGHLIGHT, FILL_QR };
+enum __attribute__((__packed__)) fill_node_kind { FILL_PLAIN, FILL_HIGHLIGHT };
 
 // Data for a "fill" node
 struct view_node_fill_data {
@@ -252,7 +252,7 @@ struct view_node_button_data {
 #endif
 };
 
-enum __attribute__((__packed__)) icon_node_kind { ICON_PLAIN, ICON_QR };
+enum __attribute__((__packed__)) icon_node_kind { ICON_PLAIN };
 
 // Data for an icon node
 // NOTE: animated icons ARE owned here
@@ -284,17 +284,12 @@ struct view_node_icon_data {
 };
 
 // Data for a picture node
-// NOTE: picture data IS owned here unless driven from the camera
+// NOTE: picture data IS owned here
 struct view_node_picture_data {
     const Picture* picture;
 
     enum gui_horizontal_align halign;
     enum gui_vertical_align valign;
-};
-
-// Data for a qrguide node
-struct view_node_qrguide_data {
-    color_t color;
 };
 
 // Possible types of a view_node
@@ -306,8 +301,7 @@ enum __attribute__((__packed__)) view_node_kind {
     BUTTON,
     ICON,
     PICTURE,
-    STATIC_PICTURE,
-    QRGUIDE
+    STATIC_PICTURE
 };
 
 typedef struct wait_data {
@@ -410,8 +404,6 @@ void gui_set_click_event(bool use_wheel_click);
 color_t gui_get_highlight_color(void);
 void gui_set_highlight_color(uint8_t theme);
 
-color_t gui_get_qrcode_color(void);
-void gui_next_qrcode_color(void);
 
 bool gui_get_flipped_orientation(void);
 bool gui_set_flipped_orientation(bool flipped_orientation);
@@ -442,7 +434,6 @@ void gui_make_icon(gui_view_node_t** ptr, const Icon* icon, color_t color, const
 void gui_make_icon_animation(gui_view_node_t** ptr, gui_view_node_t* parent, color_t color, const color_t* bg_color,
     Icon* icons, const size_t num_icons, const size_t frames_per_icon);
 void gui_make_picture(gui_view_node_t** ptr, const Picture* picture);
-void gui_make_qrguide(gui_view_node_t** ptr, color_t color);
 void gui_set_margins(gui_view_node_t* node, int sides, ...);
 void gui_set_padding(gui_view_node_t* node, int sides, ...);
 void gui_set_borders(gui_view_node_t* node, color_t color, uint16_t thickness, uint8_t borders);
@@ -451,7 +442,6 @@ void gui_set_borders_inactive_color(gui_view_node_t* node, color_t inactive_colo
 void gui_set_colors(gui_view_node_t* node, color_t color, color_t selected_color);
 void gui_set_color(gui_view_node_t* node, color_t color);
 void gui_set_align(gui_view_node_t* node, enum gui_horizontal_align halign, enum gui_vertical_align valign);
-void gui_set_icon_to_qr(gui_view_node_t* node);
 void gui_set_text_scroll(gui_view_node_t* node, color_t background_color);
 void gui_set_text_scroll_selected(
     gui_view_node_t* node, bool only_when_selected, color_t background_color, color_t selected_background_color);

@@ -7,7 +7,6 @@
 #include "jade_assert.h"
 #include "utils/malloc_ext.h"
 
-ESP_EVENT_DEFINE_BASE(JADE_EVENT);
 
 struct wait_event_data_t {
     SemaphoreHandle_t triggered;

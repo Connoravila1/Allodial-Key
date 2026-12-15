@@ -138,123 +138,24 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
 gui_activity_t* make_connect_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_CONNECT_BACK },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_CONNECT_HELP } };
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
-    const char* message[]
-        = { "Open your wallet app.", "If needed, the app", "will prompt you to", "connect via USB/BLE." };
+    const char* message[] = { "Open your wallet app.", "If needed, the app", "will prompt you to", "connect via USB." };
 
     return make_show_message_activity(message, 4, "Ready to Pair", hdrbtns, 2, NULL, 0);
 }
 
-gui_activity_t* make_connect_to_activity(const char* device_name, const jade_msg_source_t initialisation_source)
-{
-    JADE_ASSERT(device_name);
-    JADE_ASSERT(initialisation_source != SOURCE_INTERNAL);
-
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_CONNECT_TO_BACK },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_CONNECT_HELP } };
-
-    const char* message[] = { NULL, NULL, NULL };
-    if (initialisation_source == SOURCE_BLE) {
-        char select_device[32];
-        const int ret = snprintf(select_device, sizeof(select_device), "Select %s on", device_name);
-        JADE_ASSERT(ret > 0 && ret < sizeof(select_device));
-
-        message[0] = select_device;
-        message[1] = "the companion app to";
-        message[2] = "pair it";
-    } else {
-        char connect_device[32];
-        const int ret = snprintf(connect_device, sizeof(connect_device), "Connect %s", device_name);
-        JADE_ASSERT(ret > 0 && ret < sizeof(connect_device));
-
-        message[0] = connect_device;
-        message[1] = "to a compatible wallet";
-        message[2] = "app";
-    }
-
-    return make_show_message_activity(message, 3, device_name, hdrbtns, 2, NULL, 0);
-}
-
-gui_activity_t* make_connect_qrmode_activity(const char* device_name)
+gui_activity_t* make_connect_to_activity(const char* device_name)
 {
     JADE_ASSERT(device_name);
 
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_CONNECT_QR_BACK },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_CONNECT_QR_HELP } };
+    char connect_device[32];
+    const int ret = snprintf(connect_device, sizeof(connect_device), "Connect %s", device_name);
+    JADE_ASSERT(ret > 0 && ret < sizeof(connect_device));
 
-    btn_data_t menubtns[] = { { .txt = "QR PIN Unlock", .font = GUI_DEFAULT_FONT, .ev_id = BTN_CONNECT_QR_PIN },
-        { .txt = "Scan SeedQR", .font = GUI_DEFAULT_FONT, .ev_id = BTN_CONNECT_QR_SCAN } };
+    const char* message[] = { connect_device, "to a compatible wallet", "app" };
 
-    return make_menu_activity("QR Mode", hdrbtns, 2, menubtns, 2);
-}
-
-gui_activity_t* make_select_connection_activity_if_required(const bool temporary_restore)
-{
-    // Two or three buttons, depending on whether QR and/or Bluetooth are available in the build
-    // NOTE: if neither QR or BLE are an available, then the only option is USB, and this call returns null.
-    // Also, a 'recovery phrase login' puts 'QR'(mode) first, whereas a standard initialisation puts QR last!
-
-    // Initially placeholders
-    btn_data_t menubtns[] = { { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-    size_t ibtn = 0;
-
-    // Temporary restore has QR first (Camera-Enabled hw only)
-#ifdef CONFIG_HAS_CAMERA
-    if (temporary_restore) {
-        menubtns[ibtn].txt = "QR";
-        menubtns[ibtn].ev_id = BTN_CONNECT_VIA_QR;
-        ++ibtn;
-    }
-#endif
-
-    // USB is always available
-    menubtns[ibtn].txt = "USB";
-    menubtns[ibtn].ev_id = BTN_CONNECT_VIA_USB;
-    ++ibtn;
-
-    // BLE if enabled in fw
-#ifdef CONFIG_BT_ENABLED
-    menubtns[ibtn].txt = "Bluetooth";
-    menubtns[ibtn].ev_id = BTN_CONNECT_VIA_BLE;
-    ++ibtn;
-#endif
-
-    // If not temporary restore, QR is last (Camera-Enabled hw only)
-#ifdef CONFIG_HAS_CAMERA
-    if (!temporary_restore) {
-        menubtns[ibtn].txt = "QR";
-        menubtns[ibtn].ev_id = BTN_CONNECT_VIA_QR;
-        ++ibtn;
-    }
-#endif
-
-    // For non-jade hw without BLE enabled, USB might be the only option,
-    // in which case we don't really need this screen at all!
-    // In this case return null here.
-    if (ibtn < 2) {
-        return NULL;
-    }
-
-    // Otherwise make a menu and return that
-    return make_menu_activity("Select Connection", NULL, 0, menubtns, ibtn);
-}
-
-gui_activity_t* make_confirm_qrmode_activity(void)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_CONNECT_QR_BACK },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_CONNECT_QR_HELP } };
-
-    const char* message[] = { "Save and encrypt wallet", "with PIN or scan a", "SeedQR every session?" };
-
-    btn_data_t ftrbtns[] = {
-        { .txt = "PIN", .font = GUI_DEFAULT_FONT, .ev_id = BTN_CONNECT_QR_PIN, .borders = GUI_BORDER_TOPRIGHT },
-        { .txt = "SeedQR", .font = GUI_DEFAULT_FONT, .ev_id = BTN_CONNECT_QR_SCAN, .borders = GUI_BORDER_TOPLEFT }
-    };
-
-    return make_show_message_activity(message, 3, NULL, hdrbtns, 2, ftrbtns, 2);
+    return make_show_message_activity(message, 3, device_name, NULL, 0, NULL, 0);
 }
 
 gui_activity_t* make_bip39_passphrase_prefs_activity(
@@ -264,7 +165,7 @@ gui_activity_t* make_bip39_passphrase_prefs_activity(
     JADE_INIT_OUT_PPTR(method_textbox);
 
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_PASSPHRASE_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_PASSPHRASE_HELP } };
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     // menu buttons with bespoke content
     gui_make_text(frequency_textbox, "Frequency", TFT_WHITE);
@@ -302,9 +203,6 @@ gui_activity_t* make_uninitialised_settings_activity(void)
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
     btn_data_t menubtns[]
         = { { .txt = "Temporary Signer", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_TEMPORARY_WALLET_LOGIN },
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-              { .txt = "USB Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
-#endif
               { .txt = "BIP39 Passphrase", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP39_PASSPHRASE },
               { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PREFS } };
 
@@ -329,44 +227,11 @@ gui_activity_t* make_unlocked_settings_activity(void)
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
-    btn_data_t menubtns[] = { { .txt = "Wallet", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET },
-        { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE },
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-        { .txt = "USB Storage", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE },
-#endif
-        { .txt = "Authentication", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_AUTHENTICATION } };
+    btn_data_t menubtns[] = { { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE },
+        { .txt = "Duress PIN", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET_ERASE_PIN } };
 
     return make_menu_activity("Options", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
-
-gui_activity_t* make_wallet_settings_activity(void)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_WALLET_EXIT },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    btn_data_t menubtns[] = { { .txt = "Export Xpub", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_XPUB_EXPORT },
-        { .txt = "Registered Wallets", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_REGISTERED_WALLETS },
-        { .txt = "BIP85", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BIP85 } };
-
-    return make_menu_activity("Wallet", hdrbtns, 2, menubtns, 3);
-}
-
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-gui_activity_t* make_usbstorage_settings_activity(const bool unlocked)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_EXIT },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    btn_data_t menubtns[] = {
-        { .txt = "Firmware Upgrade", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_FW },
-        { .txt = "Sign", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_SIGN },
-        { .txt = "Export Xpub", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_EXPORT_XPUB },
-    };
-
-    return make_menu_activity("USB Storage", hdrbtns, 2, menubtns, unlocked ? 3 : 1);
-}
-
-#endif
 
 gui_activity_t* make_device_settings_activity(void)
 {
@@ -380,46 +245,23 @@ gui_activity_t* make_device_settings_activity(void)
     return make_menu_activity("Device", hdrbtns, 2, menubtns, 3);
 }
 
-gui_activity_t* make_prefs_settings_activity(const bool initialised_and_locked, gui_view_node_t** network_type_item)
+gui_activity_t* make_prefs_settings_activity(const bool initialised_and_locked)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_PREFS_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     btn_data_t menubtns[] = { { .txt = "Display", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY },
         { .txt = "Idle Timeout", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_IDLE_TIMEOUT },
-        { .txt = "Bluetooth", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_BLE } };
-
-    // If qr_mode_network_item status control passed, implies want that button visible
-    // Otherwise show 'idle timeout' button
-    if (network_type_item) {
-        gui_make_text(network_type_item, "Network:", TFT_WHITE);
-        gui_set_align(*network_type_item, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-        menubtns[1].txt = NULL;
-        menubtns[1].content = *network_type_item;
-        menubtns[1].ev_id = BTN_SETTINGS_NETWORK_TYPE;
-    }
+        { .txt = "Change PIN", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_CHANGE_PIN } };
 
     // If Jade is initialised and locked, show the 'change_pin' option.
-    // If not (ie. is unlocked, or is uninitialised) show the ble option.
-    if (initialised_and_locked) {
-        menubtns[2].txt = "Change PIN";
-        menubtns[2].ev_id = BTN_SETTINGS_CHANGE_PIN;
-    }
-
-    return make_menu_activity("Settings", hdrbtns, 2, menubtns, 3);
+    return make_menu_activity("Settings", hdrbtns, 2, menubtns, initialised_and_locked ? 3 : 2);
 }
 
 gui_activity_t* make_display_settings_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_DISPLAY_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-#if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_BOARD_TYPE_JADE_ANY)
-    // The label doubles as the state indicator - shows 'Camera Rotated' while
-    // the extra 180-degree camera rotation is active
-    const char* const camera_btn_label
-        = (storage_get_gui_flags() & GUI_FLAGS_CAMERA_ROTATED) ? "Camera Rotated" : "Rotate Camera";
-#endif
 
     // NOTE: Only boards listed here have brightness controls
     // NOTE: Jade v1.1's do not support Flip Orientation because of issues with screen offsets
@@ -429,9 +271,6 @@ gui_activity_t* make_display_settings_activity(void)
     btn_data_t menubtns[]
         = { { .txt = "Display Brightness", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_BRIGHTNESS },
               { .txt = "Flip Orientation", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_ORIENTATION },
-#if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_BOARD_TYPE_JADE_ANY)
-              { .txt = camera_btn_label, .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_CAMERA_ROTATE },
-#endif
               { .txt = "Theme", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_THEME } };
 #elif defined(CONFIG_BOARD_TYPE_JADE_V1_1)
     btn_data_t menubtns[]
@@ -442,94 +281,27 @@ gui_activity_t* make_display_settings_activity(void)
 #else // DIY units
     btn_data_t menubtns[]
         = { { .txt = "Flip Orientation", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_ORIENTATION },
-#if defined(CONFIG_HAS_CAMERA)
-              { .txt = camera_btn_label, .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_CAMERA_ROTATE },
-#endif
               { .txt = "Theme", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DISPLAY_THEME } };
 #endif
 
     return make_menu_activity("Display", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
 
-gui_activity_t* make_authentication_activity(const bool initialised_and_pin_unlocked)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_AUTHENTICATION_EXIT },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    btn_data_t menubtns[] = { { .txt = "Duress PIN", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET_ERASE_PIN },
-        { .txt = "OTP", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_OTP },
-#ifdef CONFIG_HAS_CAMERA
-        { .txt = "Change PIN (QR)", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_CHANGE_PIN_QR }
-#endif
-    };
-
-    size_t num_menubtns = 2;
-#ifdef CONFIG_HAS_CAMERA
-    if (initialised_and_pin_unlocked) {
-        num_menubtns = 3;
-    }
-#endif
-
-    return make_menu_activity("Authentication", hdrbtns, 2, menubtns, num_menubtns);
-}
-
-gui_activity_t* make_otp_activity(void)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_OTP_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_SETTINGS_OTP_HELP } };
-
-    btn_data_t menubtns[] = { { .txt = "View OTP", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_OTP_VIEW },
-        { .txt = "New OTP Record", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_OTP_NEW } };
-
-    return make_menu_activity("OTP", hdrbtns, 2, menubtns, 2);
-}
-
-gui_activity_t* make_new_otp_activity(void)
-{
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_OTP_NEW_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_SETTINGS_OTP_HELP } };
-
-    btn_data_t menubtns[] = {
-#ifdef CONFIG_HAS_CAMERA
-        { .txt = "Scan QR", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_OTP_NEW_QR },
-#endif
-        { .txt = "Enter URI", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_OTP_NEW_KB }
-    };
-
-    return make_menu_activity("New OTP", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
-}
-
 gui_activity_t* make_pinserver_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_PINSERVER_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_SETTINGS_PINSERVER_HELP } };
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     btn_data_t menubtns[] = { { .txt = "Settings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PINSERVER_SHOW },
-#ifdef CONFIG_HAS_CAMERA
-        { .txt = "Scan Oracle QR", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PINSERVER_SCAN_QR },
-#endif
         { .txt = "Reset Oracle", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_PINSERVER_RESET } };
 
     return make_menu_activity("Blind Oracle", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-gui_activity_t* make_usb_connect_activity(const char* title)
-{
-    JADE_ASSERT(title);
-
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_BACK },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_SETTINGS_USBSTORAGE_HELP } };
-
-    const char* message[] = { "Please connect a USB", "storage device" };
-    return make_show_message_activity(message, 2, title, hdrbtns, 2, NULL, 0);
-}
-#endif
-
 gui_activity_t* make_wallet_erase_pin_info_activity(void)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_WALLET_ERASE_PIN_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_WALLET_ERASE_PIN_HELP } };
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     const char* message[] = { "A duress PIN will delete", "the wallet stored on", "Jade if entered" };
 
@@ -549,7 +321,7 @@ gui_activity_t* make_wallet_erase_pin_options_activity(gui_view_node_t** pin_tex
     JADE_INIT_OUT_PPTR(pin_text);
 
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_WALLET_ERASE_PIN_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_WALLET_ERASE_PIN_HELP } };
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     gui_activity_t* const act = gui_make_activity();
     gui_view_node_t* const parent = add_title_bar(act, "Wallet-Erase PIN", hdrbtns, 2, NULL);
@@ -588,44 +360,6 @@ gui_activity_t* make_session_activity(void)
     };
 
     return make_menu_activity("Session", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
-}
-
-gui_activity_t* make_ble_activity(gui_view_node_t** ble_status_item)
-{
-    JADE_INIT_OUT_PPTR(ble_status_item);
-
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BLE_EXIT },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_BLE_HELP } };
-
-    // menu button with bespoke content
-    gui_make_text(ble_status_item, "Status:", TFT_WHITE);
-    gui_set_align(*ble_status_item, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-
-    btn_data_t menubtns[] = { { .content = *ble_status_item, .ev_id = BTN_BLE_STATUS },
-        { .txt = "Reset Pairings", .font = GUI_DEFAULT_FONT, .ev_id = BTN_BLE_RESET_PAIRING } };
-
-    gui_activity_t* const act = make_menu_activity("Bluetooth", hdrbtns, 2, menubtns, 2);
-    gui_set_activity_initial_selection(menubtns[0].btn);
-    return act;
-}
-
-gui_activity_t* make_view_delete_wallet_activity(const char* wallet_name, const bool allow_export)
-{
-    JADE_ASSERT(wallet_name);
-
-    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
-        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    btn_data_t menubtns[] = { { .txt = "Details", .font = GUI_DEFAULT_FONT, .ev_id = BTN_VIEW_WALLET },
-        { .txt = "Delete", .font = GUI_DEFAULT_FONT, .ev_id = BTN_DELETE_WALLET },
-        { .txt = "Delete", .font = GUI_DEFAULT_FONT, .ev_id = BTN_DELETE_WALLET } };
-
-    if (allow_export) {
-        menubtns[1].txt = "Export";
-        menubtns[1].ev_id = BTN_EXPORT_WALLET;
-    }
-
-    return make_menu_activity(wallet_name, hdrbtns, 2, menubtns, allow_export ? 3 : 2);
 }
 
 gui_activity_t* make_info_activity(const char* fw_version)
@@ -672,7 +406,7 @@ gui_activity_t* make_device_info_activity(void)
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
-    btn_data_t menubtns[] = { { .txt = "MAC Address", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_MAC },
+    btn_data_t menubtns[] = {
 #ifdef CONFIG_HAS_BATTERY
         { .txt = "Battery Volts", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO_BATTERY },
 #endif

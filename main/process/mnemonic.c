@@ -1,20 +1,15 @@
 #ifndef AMALGAMATED_BUILD
 #include <wally_bip39.h>
 
-#include "../bcur.h"
 #include "../button_events.h"
 #include "../jade_assert.h"
 #include "../jade_wally_verify.h"
 #include "../keychain.h"
 #include "../process.h"
-#include "../qrcode.h"
-#include "../qrmode.h"
-#include "../qrscan.h"
 #include "../random.h"
 #include "../sensitive.h"
 #include "../ui.h"
 #include "../utils/cbor_rpc.h"
-#include "../utils/network.h"
 #include "../utils/util.h"
 
 #include "process_utils.h"
@@ -24,8 +19,6 @@
 #define WORD_ENTRY_KEYS_LEN 26
 
 #define WORDLIST_PASSPHRASE_MAX_WORDS 10
-
-#define BIP85_INDEX_MAX 1000000
 
 typedef enum { MNEMONIC_SIMPLE, MNEMONIC_ADVANCED, WORDLIST_PASSPHRASE } wordlist_purpose_t;
 
@@ -47,201 +40,11 @@ gui_activity_t* make_calculate_final_word_activity(void);
 
 gui_activity_t* make_confirm_passphrase_activity(const char* passphrase, gui_view_node_t** textbox);
 
-gui_activity_t* make_export_qr_overview_activity(const Icon* icon, bool initial);
-gui_activity_t* make_export_qr_fragment_activity(
-    const Icon* icon, gui_view_node_t** icon_node, gui_view_node_t** label_node);
-
-gui_activity_t* make_bip85_mnemonic_words_activity(void);
-
 // Checks if the given number of mnemonic words is supported by this implementation
 static inline bool is_valid_mnemonic_length(const size_t nwords) { return nwords == 12 || nwords == 24; }
 
 // Returns the size of a buffer needed for storing the given number of mnemonic words
 static inline size_t mnemonic_buffer_size(const size_t nwords) { return (MNEMONIC_MAX_WORD_LEN + 1) * nwords; }
-
-#ifdef CONFIG_HAS_CAMERA
-// Export a mnemonic by asking the user to transcribe it to hard copy, then
-// scanning that hard copy back in and verifying the data matches.
-// NOTE: the SeedSigner 'CompactSeedQR' format is used (raw entropy).
-// NOTE: a 'true' return means the user either completed the QR copy and verification
-// process, OR they decided to abandon/skip it - in either case move on to the next step.
-// 'false' implies they pressed a 'back' button and we should NOT move forward.
-static bool mnemonic_export_qr(const char* mnemonic, bool* export_qr_verified)
-{
-    JADE_ASSERT(mnemonic && export_qr_verified);
-
-    // Will be set if scan succeeds
-    *export_qr_verified = false;
-
-    const char* question[] = { "Draw the", "CompactSeedQR for", "use with QR Mode." };
-    if (!await_skipyes_activity(NULL, question, 3, true, "blkstrm.com/seedqr")) {
-        // User decided against it at this time - 'true' return implies a definitive
-        // decision by the user - as opposed to a simple 'back' button press.
-        return true;
-    }
-
-    // CompactSeedQR is simply the mnemonic entropy
-    // Only 12 or 24 word mnemonics are supported (ie. 128 & 256 bit entropy)
-    size_t entropy_len = 0;
-    uint8_t entropy[BIP32_ENTROPY_LEN_256]; // Sufficient for 12 and 24 words
-    SENSITIVE_PUSH(entropy, sizeof(entropy));
-    JADE_WALLY_VERIFY(bip39_mnemonic_to_bytes(NULL, mnemonic, entropy, sizeof(entropy), &entropy_len));
-    JADE_ASSERT(entropy_len == BIP32_ENTROPY_LEN_128 || entropy_len == BIP32_ENTROPY_LEN_256);
-
-    // Convert the entropy into a small (v1 or v2) qr-code
-    QRCode qrcode;
-    const uint8_t qrcode_version = entropy_len == BIP32_ENTROPY_LEN_128 ? 1 : 2;
-    uint8_t qrbuffer[96]; // underlying qrcode data/work area - opaque
-    JADE_ASSERT(sizeof(qrbuffer) > qrcode_getBufferSize(qrcode_version));
-    SENSITIVE_PUSH(qrbuffer, sizeof(qrbuffer));
-    const int qret = qrcode_initBytes(&qrcode, qrbuffer, qrcode_version, ECC_LOW, entropy, entropy_len);
-    JADE_ASSERT(qret == 0);
-
-#if CONFIG_DISPLAY_WIDTH >= 480 && CONFIG_DISPLAY_HEIGHT >= 220
-    const uint8_t overview_scale = qrcode_version == 1 ? 9 : 8;
-    const uint8_t fragment_target_size = 210;
-#elif CONFIG_DISPLAY_WIDTH >= 320 && CONFIG_DISPLAY_HEIGHT >= 170
-    const uint8_t overview_scale = qrcode_version == 1 ? 7 : 6;
-    const uint8_t fragment_target_size = 150;
-#else
-    const uint8_t overview_scale = qrcode_version == 1 ? 5 : 4;
-    const uint8_t fragment_target_size = 105;
-#endif
-
-    // Make qr code icon as an overview image
-    Icon qr_overview;
-    qrcode_toIcon(&qrcode, &qr_overview, overview_scale);
-
-    // Make a bag of icons for square fragments of the qr
-    Icon* icons = NULL;
-    size_t num_icons = 0;
-    const bool show_grid = true;
-    const uint8_t expected_grid_size = (qrcode_version == 1) ? 3 : 5;
-    JADE_ASSERT(qrcode_toFragmentsIcons(&qrcode, fragment_target_size, show_grid, &icons, &num_icons));
-    JADE_ASSERT(num_icons == expected_grid_size * expected_grid_size);
-
-    // Show the overview and magnified fragments, and when the user
-    // is done try to scan the qr code they have made and verify it
-    // scans and the data imported matches the expected entropy.
-    // NOTE: the gui activities are created and freed (by frequent calls to
-    // gui_set_current_activity_ex()) inside the loop - this is less efficient
-    // but keeps the maximum amount of free DRAM available at all times.
-    // This is vital to prevent fragmentation occurring which then causes the large
-    // allocations made by the qr-scanner to fail (even if there appears to be
-    // sufficient DRAM available).
-    bool retval = true;
-    bool first_attempt = true;
-    int32_t ev_id;
-    while (true) {
-        while (true) {
-            // Show the overview QR
-            uint8_t ipart = 0; // fragment to show
-            gui_activity_t* const act_overview_qr = make_export_qr_overview_activity(&qr_overview, first_attempt);
-            gui_set_current_activity_ex(act_overview_qr, true);
-            if (gui_activity_wait_event(act_overview_qr, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-                if (ev_id == BTN_QR_EXPORT_DONE) {
-                    // We are done viewing/copying the qr
-                    break;
-                } else if (ev_id == BTN_QR_EXPORT_NEXT) {
-                    // Move to fragments carousel, showing the first fragment
-                    ipart = 0;
-                } else if (ev_id == BTN_QR_EXPORT_PREV) {
-                    if (first_attempt) {
-                        // On the initial screen, 'back' takes us back out of these screens
-                        // A false return implies a 'back' option was pressed.
-                        retval = false;
-                        goto cleanup;
-                    } else {
-                        // On subsequent loops through, the 'back' button goes back into
-                        // the carousel of grid images, from the end (ie. backwards)
-                        ipart = num_icons - 1;
-                    }
-                } else {
-                    // Unexpected button event, continue waiting
-                    continue;
-                }
-            } else {
-                // Unexpected gui event, continue waiting
-                continue;
-            }
-            first_attempt = false;
-
-            // Make a screen to display qr-code fragment icons
-            gui_view_node_t* icon_node = NULL;
-            gui_view_node_t* text_node = NULL;
-            gui_activity_t* const act_qr_part = make_export_qr_fragment_activity(&qr_overview, &icon_node, &text_node);
-            JADE_ASSERT(icon_node && text_node);
-
-            // Show QR parts, using the buttons to navigate to previous/next fragment
-            while (true) {
-                // Update display - ipart == num_icons implies going back to the 'overview' of the entire qr-code
-                if (ipart < num_icons) {
-                    char label[12];
-                    const int ret = snprintf(label, sizeof(label), "Grid: %c%u", 'A' + (ipart / expected_grid_size),
-                        1 + (ipart % expected_grid_size));
-                    JADE_ASSERT(ret > 0 && ret < sizeof(label));
-                    gui_update_icon(icon_node, icons[ipart], false);
-                    gui_update_text(text_node, label);
-                } else {
-                    // Done showing fragments - back to qr overview screen
-                    break;
-                }
-
-                gui_set_current_activity_ex(act_qr_part, true);
-                if (gui_activity_wait_event(act_qr_part, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-                    switch (ev_id) {
-                    case BTN_QR_EXPORT_PREV:
-                        ipart = (ipart + num_icons) % (num_icons + 1);
-                        break;
-                    case BTN_QR_EXPORT_NEXT:
-                        ipart = (ipart + 1) % (num_icons + 1);
-                        break;
-                    default:
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Verify QR by scanning it back
-        qr_data_t* qr_data = JADE_CALLOC(1, sizeof(qr_data_t));
-        const bool scan_success
-            = jade_camera_scan_qr(qr_data, "Scan QR to verify", QR_GUIDE_SHOW, "blkstrm.com/seedqr");
-        const bool qr_found = scan_success && qr_data->len != 0;
-        const bool is_match = qr_found && qr_data->len == entropy_len && !memcmp(qr_data->data, entropy, entropy_len);
-        wally_bzero(qr_data, sizeof(qr_data_t));
-        free(qr_data);
-        if (is_match) {
-            // QR Code scanned, and it matched expected entropy
-            await_message("QR Code Verified");
-            *export_qr_verified = true;
-            break; // done
-        } else {
-            const char* question[] = { qr_found ? "QR code does not match" : "No QR code captured", "Retry?" };
-            if (await_skipyes_activity(NULL, question, 2, true, NULL)) {
-                // User agreed to retry, so go back to displaying qr fragments
-                continue;
-            } else {
-                // User decided to abandon, just break out of loop
-                break;
-            }
-        }
-    }
-
-cleanup:
-    SENSITIVE_POP(qrbuffer);
-    SENSITIVE_POP(entropy);
-    // Free the icons
-    for (int i = 0; i < num_icons; ++i) {
-        qrcode_freeIconData(&icons[i]);
-    }
-    free(icons);
-    qrcode_freeIconData(&qr_overview);
-
-    // Return 'true' if done, or 'false' if 'back' was pressed
-    return retval;
-}
-#endif // CONFIG_HAS_CAMERA
 
 // Function to change the mnemonic word separator and provide offsets to
 // the start of the words.  Used when confirming one word at a time.
@@ -273,7 +76,7 @@ static bool display_confirm_mnemonic(const size_t nwords, char* mnemonic, const 
     // Show the warning banner screen, user to confirm
     {
         const char* message[] = { "These words are your", "wallet. Keep them", "protected and offline." };
-        if (!await_continueback_activity(NULL, message, 3, true, "blkstrm.com/phrase")) {
+        if (!await_continueback_activity(NULL, message, 3, true)) {
             // Abandon before we begin
             return false;
         }
@@ -614,8 +417,6 @@ static final_word_action_t select_final_word_action(void)
                 return FINAL_WORD_EXISTING;
             } else if (ev_id == BTN_MNEMONIC_FINAL_WORD_CALCULATE) {
                 return FINAL_WORD_CALCULATE;
-            } else if (ev_id == BTN_MNEMONIC_FINAL_WORD_HELP) {
-                await_qr_help_activity("blkstrm.com/finalword");
             }
         }
     }
@@ -1225,185 +1026,19 @@ static bool expand_words(const uint8_t* bytes, const size_t bytes_len, char* buf
     return write_pos != 0 && *end_ptr == '\0';
 }
 
-static bool import_bcur_bip39(
+// Expand a string of mnemonic words/word-prefixes into a valid, full mnemonic
+// Used (in debug builds) to set up wallets from the host for testing.
+// NOTE: not 'static' here as also called from debug/test code.
+bool expand_and_validate_mnemonic(
     const uint8_t* bytes, const size_t bytes_len, char* buf, const size_t buf_len, size_t* written)
-{
-    JADE_ASSERT(bytes && buf && buf_len);
-    JADE_INIT_OUT_SIZE(written);
-
-    JADE_ASSERT(bytes[bytes_len] == '\0');
-
-    // Quick check to see if it looks like a bcur bip39 string
-    const char bcqrtag[] = "UR:CRYPTO-BIP39";
-    if (bytes_len <= sizeof(bcqrtag) || strncasecmp(bcqrtag, (const char*)bytes, sizeof(bcqrtag) - 1)) {
-        return false;
-    }
-
-    // Decode bcur string
-    return bcur_parse_bip39_wrapper((const char*)bytes, bytes_len, buf, buf_len, written);
-}
-
-// SeedSigner SeedQR support (ie string of 4-digit word indices).
-// NOTE: only the English wordlist is supported.
-static bool import_seedqr(
-    const uint8_t* bytes, const size_t bytes_len, char* buf, const size_t buf_len, size_t* written)
-{
-    JADE_ASSERT(bytes && buf && buf_len && bytes[bytes_len] == '\0');
-    JADE_INIT_OUT_SIZE(written);
-
-    // Must be a string of appropriate length and all digits
-    if ((bytes_len != 48 && bytes_len != 96) || !string_all((const char*)bytes, safe_isdigit)) {
-        return false;
-    }
-
-    // Read out 4-digit (ie. 0-padded) indices, and lookup word
-    char index_code[5];
-    SENSITIVE_PUSH(index_code, sizeof(index_code));
-    index_code[4] = '\0';
-
-    size_t write_pos = 0;
-    const size_t num_words = bytes_len == 48 ? 12 : 24;
-    for (size_t i = 0; i < num_words; ++i) {
-        memcpy(index_code, bytes + (i * 4), 4);
-        const size_t index = strtol(index_code, NULL, 10);
-        if (index > 2047) {
-            JADE_LOGE("Error, provided a bip39 word out of range");
-            goto cleanup;
-        }
-
-        const char* wordlist_extracted = bip39_get_word_by_index(NULL, index);
-        JADE_ASSERT(wordlist_extracted);
-        const size_t wordlen = strlen(wordlist_extracted);
-        if (write_pos + 1 + wordlen + 1 >= buf_len) {
-            // Not enough remaining for space, word, nul
-            JADE_LOGE("Error, expanded mnemonic string too large for buffer");
-            goto cleanup;
-        }
-
-        if (i > 0) {
-            // Add space separator
-            buf[write_pos++] = ' ';
-        }
-
-        // Copy word
-        memcpy(buf + write_pos, wordlist_extracted, wordlen);
-        write_pos += wordlen;
-    }
-
-    buf[write_pos++] = '\0';
-    *written = write_pos;
-cleanup:
-    SENSITIVE_POP(index_code);
-    return *written != 0;
-}
-
-// SeedSigner CompactSeedQR support (ie raw entropy).
-// NOTE: only the English wordlist is supported.
-static bool import_compactseedqr(
-    const uint8_t* bytes, const size_t bytes_len, char* buf, const size_t buf_len, size_t* written)
-{
-    JADE_ASSERT(bytes && buf && buf_len);
-    JADE_INIT_OUT_SIZE(written);
-
-    // Any buffer of appropriate length will work as a compactseedqr as it's just raw entropy
-    if ((bytes_len != BIP32_ENTROPY_LEN_128 && bytes_len != BIP32_ENTROPY_LEN_256)) {
-        return false;
-    }
-
-    // Convert binary entropy to mnemonic string
-    char* mnemonic = NULL;
-    JADE_WALLY_VERIFY(bip39_mnemonic_from_bytes(NULL, bytes, bytes_len, &mnemonic));
-    JADE_ASSERT(mnemonic);
-    const size_t mnemonic_len = strnlen(mnemonic, buf_len);
-    JADE_ASSERT(mnemonic_len < buf_len); // buffer should be large enough for any mnemonic
-
-    // Copy into output buffer and zero and free wally string
-    strcpy(buf, mnemonic);
-    *written = mnemonic_len + 1; // Report actual number of bytes written including the nul-terminator
-
-    JADE_WALLY_VERIFY(wally_bzero(mnemonic, mnemonic_len));
-    JADE_WALLY_VERIFY(wally_free_string(mnemonic));
-    return true;
-}
-
-// Attempt to import mnemonic from supported formats
-bool import_mnemonic(const uint8_t* bytes, const size_t bytes_len, char* buf, const size_t buf_len, size_t* written)
 {
     JADE_ASSERT(bytes && buf && buf_len >= MNEMONIC_BUFLEN);
     JADE_INIT_OUT_SIZE(written);
 
     JADE_ASSERT(bytes[bytes_len] == '\0');
 
-    // 1. Try seedsigner compact format (ie. raw 128bit or 256bit entropy)
-    // 2. Try seedsigner standard format (string of 4-digit indices, no spaces)
-    // 3. Try bcur bip39 format (starts with a specific string prefix)
-    // 4. Try to read word prefixes or whole words (space separated)
-    return import_compactseedqr(bytes, bytes_len, buf, buf_len, written)
-        || import_seedqr(bytes, bytes_len, buf, buf_len, written)
-        || import_bcur_bip39(bytes, bytes_len, buf, MNEMONIC_BUFLEN, written)
-        || expand_words(bytes, bytes_len, buf, buf_len, written);
-}
-
-// Function to validate qr scanned is (or expands to) a valid mnemonic
-// (Passed to the qr-scanner so scanning only stops when this is satisfied)
-// NOTE: not 'static' here as also called from debug/test code.
-bool import_and_validate_mnemonic(qr_data_t* qr_data)
-{
-    JADE_ASSERT(qr_data && qr_data->len < sizeof(qr_data->data) && qr_data->data[qr_data->len] == '\0');
-
-    char mnemonic[sizeof(qr_data->data)];
-    SENSITIVE_PUSH(mnemonic, sizeof(mnemonic));
-
-    // Try to import mnemonic, validate, and if all good copy over into the qr_data
-    size_t written = 0;
-    bool ret;
-    if (import_mnemonic(qr_data->data, qr_data->len, mnemonic, sizeof(mnemonic), &written) && written
-        && written <= sizeof(mnemonic) && mnemonic[written - 1] == '\0'
-        && bip39_mnemonic_validate(NULL, mnemonic) == WALLY_OK) {
-
-        memcpy(qr_data->data, mnemonic, written);
-        qr_data->len = written - 1; // Do not include nul-terminator
-        ret = true;
-    } else {
-        // Show the user that a valid qr was scanned, but the string data
-        // did not constitute (or expand to) a valid bip39 mnemonic string.
-        await_error("Invalid recovery phrase");
-        qr_data->len = 0;
-        ret = false;
-    }
-    SENSITIVE_POP(mnemonic);
-    return ret;
-}
-
-static bool mnemonic_qr(char* mnemonic, const size_t mnemonic_len)
-{
-    JADE_ASSERT(mnemonic && mnemonic_len == MNEMONIC_BUFLEN);
-
-    // Pass validation callback above to qr scanner
-    qr_data_t qr_data = { .len = 0, .is_valid = import_and_validate_mnemonic };
-    SENSITIVE_PUSH(&qr_data, sizeof(qr_data));
-    mnemonic[0] = '\0';
-
-    // We return 'true' if we scanned any string data at all
-    const bool qr_scanned
-        = jade_camera_scan_qr(&qr_data, NULL, QR_GUIDE_SHOW, "blkstrm.com/scanwallet") && qr_data.len > 0;
-    if (!qr_scanned) {
-        JADE_LOGW("No qr code scanned");
-        goto cleanup;
-    }
-
-    if (qr_data.len >= mnemonic_len) {
-        JADE_LOGW("String data from qr unexpectedly long - ignored: %u", (unsigned int)qr_data.len);
-        goto cleanup;
-    }
-
-    // Result looks good, copy into mnemonic buffer
-    JADE_ASSERT(qr_data.data[qr_data.len] == '\0');
-    strcpy(mnemonic, (const char*)qr_data.data);
-
-cleanup:
-    SENSITIVE_POP(&qr_data);
-    return qr_scanned;
+    return expand_words(bytes, bytes_len, buf, buf_len, written) && *written && *written <= buf_len
+        && buf[*written - 1] == '\0' && bip39_mnemonic_validate(NULL, buf) == WALLY_OK;
 }
 
 static void get_freetext_passphrase(char* passphrase, const size_t passphrase_len)
@@ -1503,13 +1138,10 @@ bool derive_keychain(const bool temporary_restore, const char* mnemonic)
     return wallet_created;
 }
 
-void initialise_with_mnemonic(const bool temporary_restore, const bool force_qr_scan, bool* offer_qr_temporary)
+void initialise_with_mnemonic(const bool temporary_restore)
 {
     // At this point we should not have any keys in-memory
-    JADE_ASSERT(!keychain_get() && offer_qr_temporary);
-
-    // Initially false, set after wallet creation depending on path/routes/options
-    *offer_qr_temporary = false;
+    JADE_ASSERT(!keychain_get());
 
     // We only allow setting new keys when encrypted keys are persisted if
     // we are doing a temporary restore.
@@ -1520,174 +1152,126 @@ void initialise_with_mnemonic(const bool temporary_restore, const bool force_qr_
 
     // NOTE: temporary wallets default to 'advanced mode'
     bool advanced_mode = temporary_restore;
-    bool qr_scanned = force_qr_scan;
     gui_activity_t* act = NULL;
-    if (force_qr_scan) {
-        // Jump directly to scan-qr
-        if (!mnemonic_qr(mnemonic, sizeof(mnemonic))) {
-            // User abandoned scanning
+    // Initial welcome screen, or straight to 'recovery' screen if doing temporary restore
+    if (temporary_restore) {
+        act = make_restore_mnemonic_activity(temporary_restore);
+    } else {
+        const char* message[] = { "For setup instructions", "visit blockstream.com/", "jade" };
+        if (await_continueback_activity(NULL, message, 3, true)) {
+            act = make_mnemonic_setup_type_activity();
+        } else {
+            // User decided against it
             goto cleanup;
         }
-    } else {
-        // Initial welcome screen, or straight to 'recovery' screen if doing temporary restore
-        if (temporary_restore) {
-            act = make_restore_mnemonic_activity(temporary_restore);
-        } else {
-            const char* message[] = { "For setup instructions", "visit blockstream.com/", "jade" };
-            if (await_continueback_activity(NULL, message, 3, true, "blkstrm.com/jade")) {
-                act = make_mnemonic_setup_type_activity();
-            } else {
-                // User decided against it
-                goto cleanup;
-            }
-        }
+    }
 
-        bool got_mnemonic = false;
-        while (!got_mnemonic) {
-            gui_set_current_activity_ex(act, true);
+    bool got_mnemonic = false;
+    while (!got_mnemonic) {
+        gui_set_current_activity_ex(act, true);
 
-            const int32_t ev_id = gui_activity_wait_button(act, BTN_EVENT_TIMEOUT);
-            switch (ev_id) {
-            case BTN_EVENT_TIMEOUT:
+        const int32_t ev_id = gui_activity_wait_button(act, BTN_EVENT_TIMEOUT);
+        switch (ev_id) {
+        case BTN_EVENT_TIMEOUT:
 #ifdef CONFIG_DEBUG_UNATTENDED_CI
-                // In a debug unattended ci build, use hardcoded mnemonic after a short delay
-                strcpy(mnemonic,
-                    "fish inner face ginger orchard permit useful method fence kidney chuckle party favorite sunset "
-                    "draw "
-                    "limb "
-                    "science crane oval letter slot invite sadness banana");
-                got_mnemonic = true;
-                break;
+            // In a debug unattended ci build, use hardcoded mnemonic after a short delay
+            strcpy(mnemonic,
+                "fish inner face ginger orchard permit useful method fence kidney chuckle party favorite sunset "
+                "draw "
+                "limb "
+                "science crane oval letter slot invite sadness banana");
+            got_mnemonic = true;
+            break;
 #else
-                continue;
+            continue;
 #endif
-            case BTN_MNEMONIC_EXIT:
-                // Abandon setting up mnemonic altogether
-                goto cleanup;
+        case BTN_MNEMONIC_EXIT:
+            // Abandon setting up mnemonic altogether
+            goto cleanup;
 
-            // Change screens and continue to await button events
-            case BTN_MNEMONIC_TYPE:
-                advanced_mode = false;
-                act = make_mnemonic_setup_type_activity();
-                continue;
+        // Change screens and continue to await button events
+        case BTN_MNEMONIC_TYPE:
+            advanced_mode = false;
+            act = make_mnemonic_setup_type_activity();
+            continue;
 
-            case BTN_MNEMONIC_ADVANCED:
-                const char* message[] = { "Technical features", "will be presented.", "Proceed with caution." };
-                advanced_mode = await_continueback_activity("Advanced Setup", message, 3, true, "blkstrm.com/advanced");
-                if (advanced_mode) {
-                    act = make_mnemonic_setup_method_activity(advanced_mode);
-                } else {
-                    act = make_mnemonic_setup_type_activity();
-                }
-                continue;
-
-            case BTN_MNEMONIC_METHOD:
+        case BTN_MNEMONIC_ADVANCED:
+            const char* message[] = { "Technical features", "will be presented.", "Proceed with caution." };
+            advanced_mode = await_continueback_activity("Advanced Setup", message, 3, true);
+            if (advanced_mode) {
                 act = make_mnemonic_setup_method_activity(advanced_mode);
-                continue;
+            } else {
+                act = make_mnemonic_setup_type_activity();
+            }
+            continue;
 
-            case BTN_NEW_MNEMONIC:
-                act = make_new_mnemonic_activity();
-                continue;
+        case BTN_MNEMONIC_METHOD:
+            act = make_mnemonic_setup_method_activity(advanced_mode);
+            continue;
 
-            case BTN_RESTORE_MNEMONIC:
-                act = make_restore_mnemonic_activity(temporary_restore);
-                continue;
+        case BTN_NEW_MNEMONIC:
+            act = make_new_mnemonic_activity();
+            continue;
 
-            // Await user mnemonic entry/confirmation
-            case BTN_NEW_MNEMONIC_12:
-                got_mnemonic = mnemonic_new(12, mnemonic, sizeof(mnemonic));
-                break;
+        case BTN_RESTORE_MNEMONIC:
+            act = make_restore_mnemonic_activity(temporary_restore);
+            continue;
 
-            case BTN_NEW_MNEMONIC_24:
-                got_mnemonic = mnemonic_new(24, mnemonic, sizeof(mnemonic));
-                break;
+        // Await user mnemonic entry/confirmation
+        case BTN_NEW_MNEMONIC_12:
+            got_mnemonic = mnemonic_new(12, mnemonic, sizeof(mnemonic));
+            break;
 
-            case BTN_RESTORE_MNEMONIC_12:
-                if (advanced_mode) {
-                    act = make_restore_mnemonic_method_activity(12);
-                    continue;
-                }
-                got_mnemonic = mnemonic_recover(12, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
-                break;
+        case BTN_NEW_MNEMONIC_24:
+            got_mnemonic = mnemonic_new(24, mnemonic, sizeof(mnemonic));
+            break;
 
-            case BTN_RESTORE_MNEMONIC_24:
-                if (advanced_mode) {
-                    act = make_restore_mnemonic_method_activity(24);
-                    continue;
-                }
-                got_mnemonic = mnemonic_recover(24, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
-                break;
-
-            case BTN_RESTORE_MNEMONIC_WORDS_12:
-                got_mnemonic = mnemonic_recover(12, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
-                break;
-
-            case BTN_RESTORE_MNEMONIC_WORDS_24:
-                got_mnemonic = mnemonic_recover(24, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
-                break;
-
-            case BTN_RESTORE_MNEMONIC_WORD_NUMBERS_12:
-                got_mnemonic = mnemonic_recover(12, advanced_mode, RECOVERY_WORD_NUMBERS, mnemonic, sizeof(mnemonic));
-                break;
-
-            case BTN_RESTORE_MNEMONIC_WORD_NUMBERS_24:
-                got_mnemonic = mnemonic_recover(24, advanced_mode, RECOVERY_WORD_NUMBERS, mnemonic, sizeof(mnemonic));
-                break;
-
-            case BTN_RESTORE_MNEMONIC_QR:
-                got_mnemonic = mnemonic_qr(mnemonic, sizeof(mnemonic));
-                qr_scanned = got_mnemonic;
-                break;
-            default:
-                // Unknown event, ignore
+        case BTN_RESTORE_MNEMONIC_12:
+            if (advanced_mode) {
+                act = make_restore_mnemonic_method_activity(12);
                 continue;
             }
+            got_mnemonic = mnemonic_recover(12, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
+            break;
+
+        case BTN_RESTORE_MNEMONIC_24:
+            if (advanced_mode) {
+                act = make_restore_mnemonic_method_activity(24);
+                continue;
+            }
+            got_mnemonic = mnemonic_recover(24, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
+            break;
+
+        case BTN_RESTORE_MNEMONIC_WORDS_12:
+            got_mnemonic = mnemonic_recover(12, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
+            break;
+
+        case BTN_RESTORE_MNEMONIC_WORDS_24:
+            got_mnemonic = mnemonic_recover(24, advanced_mode, RECOVERY_WORDS, mnemonic, sizeof(mnemonic));
+            break;
+
+        case BTN_RESTORE_MNEMONIC_WORD_NUMBERS_12:
+            got_mnemonic = mnemonic_recover(12, advanced_mode, RECOVERY_WORD_NUMBERS, mnemonic, sizeof(mnemonic));
+            break;
+
+        case BTN_RESTORE_MNEMONIC_WORD_NUMBERS_24:
+            got_mnemonic = mnemonic_recover(24, advanced_mode, RECOVERY_WORD_NUMBERS, mnemonic, sizeof(mnemonic));
+            break;
+
+        default:
+            // Unknown event, ignore
+            continue;
         }
     }
 
     // Mnemonic should be populated and *valid* at this point
     // a. newly created mnemonics should always be valid
     // b. manual restore methods include explicit validation
-    // c. qr-scanner includes a validation check before returning the scanned mnemonic
     if (bip39_mnemonic_validate(NULL, mnemonic) != WALLY_OK) {
         JADE_LOGE("Invalid mnemonic unexpected");
         await_error("Invalid recovery phrase");
         goto cleanup;
     }
-
-#ifdef CONFIG_HAS_CAMERA
-    // Offer export via qr for true Jade hw's (ie. with camera) and the flag is set
-    // ie. a) if 'Advanced' setup was used, and b) we did not already scan a QR
-    if (advanced_mode) {
-        // If the user scanned a qr for a non-temporary login, we may double-check
-        // they don't prefer the temporary qr-mode wallet, in case that's what they intended.
-        *offer_qr_temporary = qr_scanned && !temporary_restore;
-
-        // If the user did not scan a QR, offer the chance to export (ie. draw) one now
-        if (!qr_scanned) {
-            const char* question[] = { "Export recovery phrase", "as a CompactSeedQR?" };
-            bool export_qr = await_yesno_activity(NULL, question, 2, true, "blkstrm.com/seedqr");
-
-            bool export_qr_verified = false;
-            while (export_qr) {
-                // Call export function - it returns 'true' when the step is complete (or skipped)
-                // (it returns 'false' if the user presses 'back' to restart the process)
-                export_qr = !mnemonic_export_qr(mnemonic, &export_qr_verified);
-            }
-
-            // If the user successfully exported the qr for a non-temporary login, we may double-check
-            // they don't prefer the temporary qr-mode wallet, in case that's what they intended.
-            *offer_qr_temporary = export_qr_verified && !temporary_restore;
-        }
-    }
-#else
-    // Flag unused if no camera available - silence compiler warning
-    (void)qr_scanned;
-#endif // CONFIG_HAS_CAMERA
-
-    // Set flag indicating whether we should ask the user before exporting the master blinding key
-    // (In advanced mode we ask the user, in default/basic mode we always silently export the key.)
-    keychain_set_confirm_export_blinding_key(advanced_mode);
 
     if (!derive_keychain(temporary_restore, mnemonic)) {
         // Error making wallet...
@@ -1704,106 +1288,5 @@ void initialise_with_mnemonic(const bool temporary_restore, const bool force_qr_
 
 cleanup:
     SENSITIVE_POP(mnemonic);
-}
-
-// Function to calculate a bip85 bip39 mnemonic phrase
-// Caller must free with 'wally_free_string()
-// NOTE: only the English wordlist is supported.
-void get_bip85_mnemonic(const uint32_t nwords, const uint32_t index, char** new_mnemonic)
-{
-    JADE_ASSERT(is_valid_mnemonic_length(nwords) && index < BIP85_INDEX_MAX);
-    JADE_INIT_OUT_PPTR(new_mnemonic);
-    JADE_ASSERT(keychain_get());
-
-    size_t entropy_len = 0;
-    uint8_t entropy[HMAC_SHA512_LEN];
-    SENSITIVE_PUSH(entropy, sizeof(entropy));
-    wallet_get_bip85_bip39_entropy(nwords, index, entropy, sizeof(entropy), &entropy_len);
-    JADE_ASSERT(entropy_len == (nwords == 12 ? BIP39_ENTROPY_LEN_128 : BIP39_ENTROPY_LEN_256));
-
-    JADE_WALLY_VERIFY(bip39_mnemonic_from_bytes(NULL, entropy, entropy_len, new_mnemonic));
-    JADE_ASSERT(new_mnemonic);
-    SENSITIVE_POP(entropy);
-}
-
-// Offer the user the option to generate a bip39 recovery phrase using entropy
-// calculated as per bip85.  User provides number of words and also path index.
-// NOTE: only the English wordlist is supported.
-void handle_bip85_mnemonic()
-{
-    JADE_ASSERT(keychain_get());
-
-    const char* message[] = { "Create a new recovery", "phrase derived from", "wallet and index" };
-    if (!await_continueback_activity("BIP85", message, 3, true, "blkstrm.com/bip85")) {
-        // User declined
-        return;
-    }
-
-    gui_activity_t* act = make_bip85_mnemonic_words_activity();
-    gui_set_current_activity(act);
-    uint8_t nwords = 0;
-
-    while (true) {
-        const int32_t ev_id = gui_activity_wait_button(act, BTN_BIP85_12_WORDS);
-        if (ev_id == BTN_BIP85_12_WORDS) {
-            nwords = 12;
-            break;
-        } else if (ev_id == BTN_BIP85_24_WORDS) {
-            nwords = 24;
-            break;
-        } else if (ev_id == BTN_BIP85_EXIT) {
-            // User declined
-            return;
-        }
-    }
-    JADE_ASSERT(is_valid_mnemonic_length(nwords));
-
-    // Fetch index (uses pin-entry screen)
-    digit_entry_t digit_entry = { .entry_type = DIGIT_ENTRY_INDEX, .initial_state = ZERO, .digits_shown = true };
-    make_digit_entry_activity(&digit_entry, "BIP85", "Index #:");
-    JADE_ASSERT(digit_entry.activity);
-
-    uint32_t index = 0;
-    while (true) {
-        reset_digit_entry(&digit_entry, "BIP85");
-        gui_set_current_activity(digit_entry.activity);
-        if (!run_digit_entry_loop(&digit_entry)) {
-            // User abandoned index entry
-            JADE_LOGI("User abandoned selecting index");
-            return;
-        }
-
-        // Get entered digits as single numeric value
-        index = get_entry_as_number(&digit_entry);
-        JADE_ASSERT(index < BIP85_INDEX_MAX);
-
-        // User to confirm
-        char buf[8];
-        const int ret = snprintf(buf, sizeof(buf), "%" PRIu32, index);
-        JADE_ASSERT(ret > 0 && ret < sizeof(buf));
-        const char* message[] = { "BIP85 index selected:", buf };
-        if (await_continueback_activity("BIP85", message, 2, true, "blkstrm.com/bip85")) {
-            JADE_LOGI("BIP85 index number selected: %" PRIu32, index);
-            break;
-        }
-    }
-    JADE_ASSERT(index < BIP85_INDEX_MAX);
-
-    // Generate bip39 mnemonic phrase from bip85 entropy
-    char* new_mnemonic = NULL;
-    get_bip85_mnemonic(nwords, index, &new_mnemonic);
-    JADE_ASSERT(new_mnemonic);
-    const size_t mnemonic_len = strnlen(new_mnemonic, MNEMONIC_BUFLEN);
-    SENSITIVE_PUSH(new_mnemonic, mnemonic_len);
-    JADE_ASSERT(mnemonic_len < MNEMONIC_BUFLEN);
-
-    // Display and confirm mnemonic phrase
-    if (display_confirm_mnemonic(nwords, new_mnemonic, mnemonic_len)) {
-        await_message_2("Recovery Phrase", "Confirmed");
-    }
-
-    // Cleanup
-    SENSITIVE_POP(new_mnemonic);
-    JADE_WALLY_VERIFY(wally_free_string(new_mnemonic));
 }
 #endif // AMALGAMATED_BUILD

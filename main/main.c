@@ -23,30 +23,23 @@
 #include "utils/wally_ext.h"
 #include <sdkconfig.h>
 
-#include "camera.h"
 #include "jade_assert.h"
 #include "process.h"
 #include "process/process_utils.h"
 #include "random.h"
-#ifdef CONFIG_IDF_TARGET_ESP32S3
-#include "usbhmsc/usbhmsc.h"
-#endif
 #include "sensitive.h"
 #include "serial.h"
-#include "wifi.h"
 #ifdef CONFIG_ETH_USE_OPENETH
-#ifdef CONFIG_HAS_CAMERA
+#ifdef CONFIG_QEMU_WEBDISPLAY
 #include "qemu_display.h"
 #endif
 #include "qemu_tcp.h"
 #endif
 
-#include "ble/ble.h"
 #include "idletimer.h"
 #include "power.h"
 #include "smoketest.h"
 #include "storage.h"
-#include "wallet.h"
 
 // Running partition/fw info & chip info, fetched once at boot
 esp_app_desc_t running_app_info;
@@ -66,18 +59,12 @@ uint8_t macid[6];
 #error "JADE_ANY/JADE_V1_ANY/JADE_V2_ANY require a Jade board config"
 #endif
 
-#if defined(CONFIG_LOG_DEFAULT_LEVEL_NONE) && (defined(CONFIG_LOG_CBOR) || defined(CONFIG_LOG_WIFI))
-#error "CONFIG_LOG_CBOR/CONFIG_LOG_WIFI requires logging to be enabled"
-#endif
-#if defined(CONFIG_LOG_WIFI) && defined(CONFIG_LOG_CBOR)
-#error "CONFIG_LOG_WIFI and CONFIG_LOG_CBOR are mutually exclusive"
+#if defined(CONFIG_LOG_DEFAULT_LEVEL_NONE) && defined(CONFIG_LOG_CBOR)
+#error "CONFIG_LOG_CBOR requires logging to be enabled"
 #endif
 
 #ifdef CONFIG_LOG_CBOR
 int serial_logger(const char* message, va_list fmt);
-#endif
-#ifdef CONFIG_LOG_WIFI
-int wifi_socket_server_logger(const char* message, va_list fmt);
 #endif
 #if defined(CONFIG_BOARD_TYPE_QEMU) && !defined(CONFIG_LOG_DEFAULT_LEVEL_NONE)
 int qemu_uart0_logger(const char* message, va_list fmt);
@@ -85,7 +72,6 @@ int qemu_uart0_logger(const char* message, va_list fmt);
 
 void offer_startup_options(void);
 void dashboard_process(void* process_ptr);
-void temp_stack_init(void);
 
 // CONFIG_SECURE_BOOT_V2_ALLOW_EFUSE_RD_DIS is an insecure flag which atm we only expect to be
 // set for JADEv2 in order to support initialising the attestation functionality with secure-boot
@@ -157,27 +143,13 @@ static void validate_running_image(void)
     }
 }
 
-#if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_ETH_USE_OPENETH)
-static bool rnd_camera_feed(
-    const size_t width, const size_t height, const uint8_t* data, const size_t len, void* ctx_data)
-{
-    JADE_ASSERT(data);
-    JADE_ASSERT(len);
-    JADE_ASSERT(ctx_data);
-    size_t* counter = (size_t*)ctx_data;
-    refeed_entropy(data, len);
-    return ++*counter > 10;
-}
-#endif // CONFIG_HAS_CAMERA && !CONFIG_ETH_USE_OPENETH
-
 static void boot_process(void)
 {
     TaskHandle_t* serial_handle = NULL;
-    TaskHandle_t* ble_handle = NULL;
     TaskHandle_t* qemu_tcp_handle = NULL;
     TaskHandle_t* gui_handle = NULL;
 
-    if (!jade_process_init(&serial_handle, &ble_handle, &qemu_tcp_handle, &gui_handle)) {
+    if (!jade_process_init(&serial_handle, &qemu_tcp_handle, &gui_handle)) {
         JADE_ABORT();
     }
 
@@ -187,9 +159,6 @@ static void boot_process(void)
 #ifndef CONFIG_LOG_DEFAULT_LEVEL_NONE
 #if defined(CONFIG_LOG_CBOR)
     esp_log_set_vprintf(serial_logger);
-#elif defined(CONFIG_LOG_WIFI)
-    JADE_ASSERT(wifi_socket_server_logger_start() == ESP_OK);
-    esp_log_set_vprintf(wifi_socket_server_logger);
 #elif defined(CONFIG_BOARD_TYPE_QEMU)
     esp_log_set_vprintf(qemu_uart0_logger);
 #endif
@@ -232,16 +201,12 @@ static void boot_process(void)
     JADE_ASSERT(event_data);
     gui_activity_register_event(splash, GUI_EVENT, GUI_FRONT_CLICK_EVENT, sync_wait_event_handler, event_data);
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-    usbstorage_init();
-#endif
-
 #ifdef CONFIG_ETH_USE_OPENETH
     if (!qemu_tcp_init(qemu_tcp_handle)) {
         JADE_LOGI("Failed to start qemu tcp handler");
         JADE_ABORT();
     }
-#ifdef CONFIG_HAS_CAMERA
+#ifdef CONFIG_QEMU_WEBDISPLAY
     if (!qemu_start_display_webserver()) {
         JADE_LOGI("Failed to start qemu web display");
         JADE_ABORT();
@@ -250,28 +215,11 @@ static void boot_process(void)
 #endif
 
     sensitive_init();
-    temp_stack_init();
 
     // We spend a bit of time initialising random while the splash screen is being shown
     random_full_initialization();
 
-#if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_ETH_USE_OPENETH)
-    size_t counter = 0;
-    jade_camera_process_images(&rnd_camera_feed, &counter, false, false, NULL, QR_GUIDE_HIDE, NULL, NULL, NULL);
-#endif
-
     jade_wally_init();
-    wallet_init();
-
-#ifdef CONFIG_BT_ENABLED
-    // Delay BLE initialisation as uses the hw unit key which is not initialised until
-    // the first run of keychain_init() (on a new or factory-reset unit).
-    // Should not really cause an issue as on a fresh unit BLE should be disabled anyway,
-    // but better to be safe than sorry.
-    if (!ble_init(ble_handle)) {
-        JADE_ABORT();
-    }
-#endif
 
     // Check if the user had clicked.
     int32_t ev_id;

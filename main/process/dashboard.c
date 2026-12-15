@@ -1,17 +1,12 @@
 #ifndef AMALGAMATED_BUILD
-#include "../bcur.h"
 #include "../button_events.h"
-#include "../descriptor.h"
 #include "../display.h"
 #include "../input.h"
 #include "../jade_assert.h"
 #include "../jade_wally_verify.h"
 #include "../keychain.h"
-#include "../multisig.h"
-#include "../otpauth.h"
 #include "../power.h"
 #include "../process.h"
-#include "../qrmode.h"
 #include "../random.h"
 #include "../sensitive.h"
 #include "../serial.h"
@@ -23,40 +18,19 @@
 #include "../utils/network.h"
 #include "../utils/util.h"
 #include "../utils/wally_ext.h"
-#include "../wallet.h"
-#ifdef CONFIG_IDF_TARGET_ESP32S3
-#include "usbhmsc/usbhmsc.h"
-#include "usbhmsc/usbmode.h"
-#endif
 #include <esp_app_desc.h>
 #include <esp_system.h>
 #ifdef CONFIG_HEAP_TRACING
 #include <esp_heap_trace.h>
 #endif
 
-// A genuine production v2 Jade may be awaiting mandatory attestation data
-#if defined(CONFIG_BOARD_TYPE_JADE_V2_ANY) && defined(CONFIG_SECURE_BOOT)                                              \
-    && defined(CONFIG_SECURE_BOOT_V2_ALLOW_EFUSE_RD_DIS) && !defined(CONFIG_JADE_FAKEPROD)
-#include "attestation/attestation.h"
-static inline bool awaiting_attestation_data(void) { return !attestation_initialised(); }
-#else
-// Jade v1.x, diy, and fakeprod devices are never awaiting mandatory attestation data
-static inline bool awaiting_attestation_data(void) { return false; }
-#endif
-
-#include "../ble/ble.h"
-#include "process/ota_defines.h"
 #include "process_utils.h"
-
-#include <esp_ota_ops.h>
 
 #include <sodium/utils.h>
 #include <time.h>
 
-// Whether during initialisation we select USB, BLE QR etc.
+// The connection interface selected during initialisation (serial only)
 static jade_msg_source_t initialisation_source = SOURCE_NONE;
-static jade_msg_source_t internal_relogin_source = SOURCE_NONE;
-static bool tolerate_usb_disconnection = false;
 static bool show_connect_screen = false;
 
 // The dynamic home screen menu
@@ -78,32 +52,19 @@ typedef struct {
 } home_menu_item_t;
 
 // Menus for the HOME_SCREEN_TYPE_XXX values above
-#ifdef CONFIG_HAS_CAMERA
-#define NUM_HOME_SCREEN_MENU_ENTRIES 3
-#else
 #define NUM_HOME_SCREEN_MENU_ENTRIES 2
-#endif
 
 static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_HOME_SCREEN_MENU_ENTRIES] = {
     // Uninitialised
     { { .symbol = "1", .text = "Set Up Jade", .btn_id = BTN_INITIALIZE },
-#ifdef CONFIG_HAS_CAMERA
-        { .symbol = "2", .text = "Scan SeedQR", .btn_id = BTN_SCAN_SEEDQR },
-#endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
 
     // Initialised/Locked
     { { .symbol = "5", .text = "Ready", .btn_id = BTN_CONNECT },
-#ifdef CONFIG_HAS_CAMERA
-        { .symbol = "2", .text = "QR Mode", .btn_id = BTN_QR_MODE },
-#endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
 
     // Active/Unlocked/Ready
     { { .symbol = "4", .text = "Session", .btn_id = BTN_SESSION },
-#ifdef CONFIG_HAS_CAMERA
-        { .symbol = "2", .text = "Scan QR", .btn_id = BTN_SCAN_QR },
-#endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } }
 };
 
@@ -121,38 +82,7 @@ extern uint8_t macid[6];
 uint32_t main_thread_action = MAIN_THREAD_ACTIVITY_NONE;
 
 // Functional actions
-void register_attestation_process(void* process_ptr);
-void sign_attestation_process(void* process_ptr);
-void register_otp_process(void* process_ptr);
-void get_otp_code_process(void* process_ptr);
-void get_xpubs_process(void* process_ptr);
-void get_registered_multisigs_process(void* process_ptr);
-void get_registered_multisig_process(void* process_ptr);
-void register_multisig_process(void* process_ptr);
-void get_registered_descriptors_process(void* process_ptr);
-void get_registered_descriptor_process(void* process_ptr);
-void register_descriptor_process(void* process_ptr);
-void get_receive_address_process(void* process_ptr);
-void get_identity_pubkey_process(void* process_ptr);
-void get_identity_shared_key_process(void* process_ptr);
-void sign_identity_process(void* process_ptr);
-void sign_message_process(void* process_ptr);
-void sign_psbt_process(void* process_ptr);
-void sign_tx_process(void* process_ptr);
-void get_master_blinding_key_process(void* process_ptr);
-void get_blinding_key_process(void* process_ptr);
-void get_shared_nonce_process(void* process_ptr);
-void get_commitments_process(void* process_ptr);
-void get_blinding_factor_process(void* process_ptr);
-void sign_liquid_tx_process(void* process_ptr);
-void get_bip85_pubkey_process(void* process_ptr);
-void sign_bip85_digests_process(void* process_ptr);
-void show_bip85_bip39_entropy_process(void* process_ptr);
-void get_bip85_bip39_entropy_process(void* process_ptr);
 #ifdef CONFIG_DEBUG_MODE
-void get_bip85_rsa_entropy_process(void* process_ptr);
-void debug_capture_image_data_process(void* process_ptr);
-void debug_scan_qr_process(void* process_ptr);
 void debug_set_mnemonic_process(void* process_ptr);
 void debug_clean_reset_process(void* process_ptr);
 void debug_handshake(void* process_ptr);
@@ -161,8 +91,6 @@ void debug_set_pin_process(void* process_ptr);
 #endif
 bool debug_selfcheck(jade_process_t* process);
 #endif
-void ota_process(void* process_ptr);
-void ota_delta_process(void* process_ptr);
 void update_pinserver_process(void* process_ptr);
 void auth_user_process(void* process_ptr);
 
@@ -173,23 +101,16 @@ gui_activity_t* make_home_screen_activity(const char* device_name, const char* f
 
 // Temporary screens while connecting
 gui_activity_t* make_connect_activity(void);
-gui_activity_t* make_connect_to_activity(const char* device_name, jade_msg_source_t initialisation_source);
+gui_activity_t* make_connect_to_activity(const char* device_name);
 
 // GUI screens
-gui_activity_t* make_select_connection_activity_if_required(bool temporary_restore);
-gui_activity_t* make_connect_qrmode_activity(const char* device_name);
-gui_activity_t* make_confirm_qrmode_activity(void);
-
 gui_activity_t* make_startup_options_activity(void);
 gui_activity_t* make_uninitialised_settings_activity(void);
 gui_activity_t* make_locked_settings_activity(void);
 gui_activity_t* make_unlocked_settings_activity(void);
 
-gui_activity_t* make_wallet_settings_activity(void);
 gui_activity_t* make_device_settings_activity(void);
-gui_activity_t* make_usbstorage_settings_activity(bool unlocked);
-gui_activity_t* make_authentication_activity(bool initialised_and_pin_unlocked);
-gui_activity_t* make_prefs_settings_activity(bool initialised_and_locked, gui_view_node_t** qr_mode_network_item);
+gui_activity_t* make_prefs_settings_activity(bool initialised_and_locked);
 gui_activity_t* make_display_settings_activity(void);
 gui_activity_t* make_info_activity(const char* fw_version);
 gui_activity_t* make_device_info_activity(void);
@@ -205,50 +126,17 @@ gui_activity_t* make_wallet_erase_pin_options_activity(gui_view_node_t** pin_tex
 gui_activity_t* make_bip39_passphrase_prefs_activity(
     gui_view_node_t** frequency_textbox, gui_view_node_t** method_textbox);
 
-gui_activity_t* make_otp_activity(void);
-gui_activity_t* make_new_otp_activity(void);
-
-gui_activity_t* make_view_export_otp_activity(const char* name);
-
-bool show_otp_details_activity(
-    const otpauth_ctx_t* ctx, bool initial_confirmation, bool is_valid, bool show_delete_btn);
-gui_activity_t* make_show_hotp_code_activity(const char* name, const char* codestr, bool confirm_only);
-gui_activity_t* make_show_totp_code_activity(const char* name, const char* timestamp, const char* codestr,
-    bool confirm_only, progress_bar_t* progress_bar, gui_view_node_t** txt_ts, gui_view_node_t** txt_code);
-
 gui_activity_t* make_pinserver_activity(void);
 
-bool select_registered_wallet(const char multisig_names[][NVS_KEY_NAME_MAX_SIZE], size_t num_multisigs,
-    const char descriptor_names[][NVS_KEY_NAME_MAX_SIZE], size_t num_descriptors, const char** wallet_name_out,
-    bool* is_multisig);
-gui_activity_t* make_view_delete_wallet_activity(const char* wallet_name, bool allow_export);
-bool show_multisig_activity(const char* multisig_name, bool is_sorted, uint32_t threshold, size_t num_signers,
-    const signer_t* signer_details, size_t num_signer_details, const char* master_blinding_key_hex,
-    const uint8_t* wallet_fingerprint, size_t wallet_fingerprint_len, bool initial_confirmation, bool overwriting,
-    bool is_valid);
-bool show_descriptor_activity(const char* descriptor_name, const descriptor_data_t* descriptor,
-    const char* blinding_key, const signer_t* signer_details, size_t num_signer_details,
-    const uint8_t* wallet_fingerprint, size_t wallet_fingerprint_len, network_t network_id, bool initial_confirmation,
-    bool overwriting, bool is_valid);
-
 gui_activity_t* make_session_activity(void);
-gui_activity_t* make_ble_activity(gui_view_node_t** ble_status_item);
 
 // Wallet initialisation functions
 bool derive_keychain(bool temporary_restore, const char* mnemonic);
-void initialise_with_mnemonic(bool temporary_restore, bool force_qr_scan, bool* offer_qr_temporary);
-
-// Register a new otp code
-bool register_otp_qr(void);
-bool register_otp_kb_entry(void);
+void initialise_with_mnemonic(bool temporary_restore);
 
 // Updating Pinserver settings
 void show_pinserver_details(void);
-bool handle_update_pinserver_qr(const uint8_t* cbor, const size_t cbor_len);
 bool reset_pinserver(void);
-
-// Bip85
-void handle_bip85_mnemonic();
 
 // Version info reply
 void build_version_info_reply(const void* ctx, CborEncoder* container);
@@ -265,47 +153,6 @@ static void process_get_version_info_request(jade_process_t* process)
         &process->ctx, buf, sizeof(buf), &process->ctx.source, build_version_info_reply);
 }
 
-// If the user has successfully authenticated over a given connection interface,
-// we stop/close the 'other' interface for security and performance/stability reasons.
-// If the user is not authenticated or tied to a given interface, enable all.
-static void enable_connection_interfaces(const jade_msg_source_t source)
-{
-    JADE_LOGD("enable_connection_interfaces(%u)", source);
-
-    if (source == SOURCE_SERIAL || (source == SOURCE_NONE && internal_relogin_source == SOURCE_SERIAL)) {
-        // serial_start();
-        ble_stop();
-    } else if (source == SOURCE_BLE || (source == SOURCE_NONE && internal_relogin_source == SOURCE_BLE)) {
-        ble_start();
-#ifdef CONFIG_LOG_DEFAULT_LEVEL_NONE // Leave serial up if used for logging
-        // serial_stop();
-#endif
-    } else if (source == SOURCE_INTERNAL || (source == SOURCE_NONE && internal_relogin_source == SOURCE_INTERNAL)) {
-        ble_stop();
-#ifdef CONFIG_LOG_DEFAULT_LEVEL_NONE // Leave serial up if used for logging
-        // serial_stop();
-#endif
-    } else { // ie. SOURCE_NONE
-        JADE_ASSERT(internal_relogin_source == SOURCE_NONE);
-
-        // Ensure serial running, and start BLE if configured but not running
-        // serial_start();
-
-#ifdef CONFIG_BT_ENABLED
-        if (!ble_enabled()) {
-#ifndef CONFIG_DEBUG_UNATTENDED_CI
-            const uint8_t ble_flags = storage_get_ble_flags();
-#else
-            const uint8_t ble_flags = BLE_ENABLED;
-#endif
-            if (ble_flags & BLE_ENABLED) {
-                ble_start();
-            }
-        }
-#endif
-    }
-}
-
 // Home screen/menu update
 static void update_home_screen(gui_view_node_t* status_light, gui_view_node_t* status_text, gui_view_node_t* label)
 {
@@ -317,7 +164,7 @@ static void update_home_screen(gui_view_node_t* status_light, gui_view_node_t* s
         // Wallet fingerprint in uppercase hex
         char* fphex = NULL;
         uint8_t fingerprint[BIP32_KEY_FINGERPRINT_LEN];
-        wallet_get_fingerprint(fingerprint, sizeof(fingerprint));
+        memcpy(fingerprint, keychain_get()->xpriv.hash160, sizeof(fingerprint));
         JADE_WALLY_VERIFY(wally_hex_from_bytes(fingerprint, sizeof(fingerprint), &fphex));
         map_string(fphex, safe_toupper);
         gui_update_text(label, fphex);
@@ -445,20 +292,6 @@ static void process_logout_request(jade_process_t* process)
     jade_process_reply_to_message_ok(process);
 }
 
-// OTA is allowed if either:
-// a) There is no PIN set (ie. no encrypted keys set, eg. new device)
-// or
-// b) User has passed PIN screen and unlocked Jade (ie. not a temporary signer) and:
-//   - OTA is over same network interface
-//  or
-//   - OTA is from the 'INTERNAL' source (eg. is coming via QR codes or connected usb mass storage)
-static bool ota_allowed(const jade_msg_source_t ota_source)
-{
-    return !keychain_has_pin()
-        || (keychain_get() && !keychain_has_temporary()
-            && (ota_source == (jade_msg_source_t)keychain_get_userdata() || ota_source == SOURCE_INTERNAL));
-}
-
 // method_name should be a string literal - or at least non-null and nul terminated
 #define IS_METHOD(method_name) (!strncmp(method, method_name, method_len) && strlen(method_name) == method_len)
 
@@ -491,12 +324,6 @@ static void dispatch_message(jade_process_t* process)
     } else if (IS_METHOD("logout")) {
         JADE_LOGD("Received logout message");
         process_logout_request(process);
-    } else if (IS_METHOD("register_attestation")) {
-        JADE_LOGD("Received register_attestation message");
-        task_function = register_attestation_process;
-    } else if (IS_METHOD("sign_attestation")) {
-        JADE_LOGD("Received sign_attestation message");
-        task_function = sign_attestation_process;
     } else if (IS_METHOD("update_pinserver")) {
         JADE_LOGD("Received update to pinserver details");
         task_function = update_pinserver_process;
@@ -506,27 +333,6 @@ static void dispatch_message(jade_process_t* process)
     } else if (IS_METHOD("cancel")) {
         // 'cancel' is completely ignored (as nothing is 'in-progress' to cancel)
         JADE_LOGD("Received 'cancel' request - no-op");
-    } else if (IS_METHOD("ota")) {
-        if (ota_allowed(process->ctx.source)) {
-            // If we are about to start an OTA we stop the other/unused external connection
-            // interface for performance, stability and security reasons.
-            enable_connection_interfaces(process->ctx.source);
-            task_function = ota_process;
-        } else {
-            // Reject the message as hw locked
-            jade_process_reject_message(process, CBOR_RPC_HW_LOCKED, "OTA is only allowed on new or logged-in device.");
-        }
-    } else if (IS_METHOD("ota_delta")) {
-        if (ota_allowed(process->ctx.source)) {
-            // If we are about to start an OTA we stop the other/unused external connection
-            // interface for performance, stability and security reasons.
-            enable_connection_interfaces(process->ctx.source);
-            task_function = ota_delta_process;
-        } else {
-            // Reject the message as hw locked
-            jade_process_reject_message(
-                process, CBOR_RPC_HW_LOCKED, "OTA delta is only allowed on new or logged-in device.");
-        }
 #ifdef CONFIG_DEBUG_MODE
     } else if (IS_METHOD("debug_selfcheck")) {
         // Time test run and return to caller
@@ -552,15 +358,6 @@ static void dispatch_message(jade_process_t* process)
     } else if (IS_METHOD("debug_set_pin")) {
         task_function = debug_set_pin_process;
 #endif
-    } else if (IS_METHOD("debug_scan_qr")) {
-        task_function = debug_scan_qr_process;
-    } else if (IS_METHOD("get_bip85_rsa_entropy")) {
-        // ATM only exposed for testing purposes
-        task_function = get_bip85_rsa_entropy_process;
-#ifdef CONFIG_RETURN_CAMERA_IMAGES
-    } else if (IS_METHOD("debug_capture_image_data")) {
-        task_function = debug_capture_image_data_process;
-#endif // CONFIG_RETURN_CAMERA_IMAGES
 #endif // CONFIG_DEBUG_MODE
     } else {
         // Methods only available after user authorised
@@ -568,60 +365,7 @@ static void dispatch_message(jade_process_t* process)
             // Reject the message as hw locked
             jade_process_reject_message(
                 process, CBOR_RPC_HW_LOCKED, "Cannot process message - hardware locked or uninitialized");
-        } else if (IS_METHOD("register_otp")) {
-            task_function = register_otp_process;
-        } else if (IS_METHOD("get_otp_code")) {
-            task_function = get_otp_code_process;
-        } else if (IS_METHOD("get_xpub")) {
-            task_function = get_xpubs_process;
-        } else if (IS_METHOD("get_registered_multisigs")) {
-            task_function = get_registered_multisigs_process;
-        } else if (IS_METHOD("get_registered_multisig")) {
-            task_function = get_registered_multisig_process;
-        } else if (IS_METHOD("register_multisig")) {
-            task_function = register_multisig_process;
-        } else if (IS_METHOD("get_registered_descriptors")) {
-            task_function = get_registered_descriptors_process;
-        } else if (IS_METHOD("get_registered_descriptor")) {
-            task_function = get_registered_descriptor_process;
-        } else if (IS_METHOD("register_descriptor")) {
-            task_function = register_descriptor_process;
-        } else if (IS_METHOD("get_receive_address")) {
-            task_function = get_receive_address_process;
-        } else if (IS_METHOD("get_identity_pubkey")) {
-            task_function = get_identity_pubkey_process;
-        } else if (IS_METHOD("get_identity_shared_key")) {
-            task_function = get_identity_shared_key_process;
-        } else if (IS_METHOD("sign_identity")) {
-            task_function = sign_identity_process;
-        } else if (IS_METHOD("sign_message")) {
-            task_function = sign_message_process;
-        } else if (IS_METHOD("sign_psbt")) {
-            task_function = sign_psbt_process;
-        } else if (IS_METHOD("sign_tx")) {
-            task_function = sign_tx_process;
-        } else if (IS_METHOD("sign_liquid_tx")) {
-            task_function = sign_liquid_tx_process;
-        } else if (IS_METHOD("get_commitments")) {
-            task_function = get_commitments_process;
-        } else if (IS_METHOD("get_blinding_factor")) {
-            task_function = get_blinding_factor_process;
-        } else if (IS_METHOD("get_master_blinding_key")) {
-            task_function = get_master_blinding_key_process;
-        } else if (IS_METHOD("get_blinding_key")) {
-            task_function = get_blinding_key_process;
-        } else if (IS_METHOD("get_shared_nonce")) {
-            task_function = get_shared_nonce_process;
-        } else if (IS_METHOD("get_bip85_pubkey")) {
-            task_function = get_bip85_pubkey_process;
-        } else if (IS_METHOD("get_bip85_bip39_entropy")) {
-            task_function = get_bip85_bip39_entropy_process;
-        } else if (IS_METHOD("sign_bip85_digests")) {
-            task_function = sign_bip85_digests_process;
-        } else if (IS_METHOD("show_bip85_bip39_entropy")) {
-            task_function = show_bip85_bip39_entropy_process;
-        } else if (IS_METHOD("ota_data") || IS_METHOD("ota_complete") || IS_METHOD("tx_input")
-            || IS_METHOD("get_extended_data") || IS_METHOD("get_signature") || IS_METHOD("pin")) {
+        } else if (IS_METHOD("pin")) {
             // Method we only expect as part of a multi-message protocol
             jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR, "Unexpected method");
         } else {
@@ -646,33 +390,12 @@ static void dispatch_message(jade_process_t* process)
         cleanup_jade_process(&task_process);
 
         // When the authentication process exits clear any initialisation-source.
-        // Also set the 'connect screen' flag if it looks like the auth failed,
-        // and handle any relogin data that may have been cached.
+        // Also set the 'connect screen' flag if it looks like the auth failed.
         if (task_function == auth_user_process) {
             show_connect_screen = (keychain_get() && keychain_get_userdata() == SOURCE_NONE);
             initialisation_source = SOURCE_NONE;
-
-            if (internal_relogin_source != SOURCE_NONE) {
-                if (keychain_has_temporary() || !keychain_has_pin() || keychain_get_userdata() != SOURCE_INTERNAL) {
-                    // If pin-wallet wiped (eg bad pins) or a temporary login or non-internal
-                    // login made, wipe the internal-relogin data as it no longer applies.
-                    internal_relogin_source = SOURCE_NONE;
-                } else if (keychain_get()) {
-                    // On successful login, re-instate original login source
-                    keychain_set(keychain_get(), internal_relogin_source, false);
-                    internal_relogin_source = SOURCE_NONE;
-                }
-                // else bad-pin (no wallet loaded) but still have tries remaining.
-                // Retain re-login data until successful login or ultimate failure
-                // when encrypted pin-protected wallet is wiped completely.
-            }
         }
     }
-
-    // Reset this flag after processing a single message, so that we will automatically lock the
-    // device should an in-use serial connection be physically disconnected/unplugged.
-    // (We may have tolerated it briefly to handle an action involving a usb mass storage device.)
-    tolerate_usb_disconnection = false;
 }
 
 // Function to get user confirmation, then erase all flash memory.
@@ -680,7 +403,7 @@ static void offer_jade_reset(void)
 {
     // Run 'Reset Jade?'  confirmation screen and wait for yes/no response
     const char* question[] = { "Reset Jade and erase all", "PIN and wallet data?", "This cannot be undone!" };
-    if (!await_yesno_activity_critical("Factory Reset", question, 3, false, "blkstrm.com/reset")) {
+    if (!await_yesno_activity_critical("Factory Reset", question, 3, false)) {
         // User decided against it
         return;
     }
@@ -732,166 +455,21 @@ static void offer_jade_reset(void)
     }
 }
 
-// Offer to communicate with pinserver via QRs
-static bool auth_qr_mode_ex(const bool suppress_pin_change_confirmation)
-{
-    // Temporary login via QR - just set the message source
-    if (keychain_has_temporary()) {
-        keychain_set(keychain_get(), SOURCE_INTERNAL, true);
-        initialisation_source = SOURCE_INTERNAL;
-        show_connect_screen = false;
-        return true;
-    }
-
-    // Otherwise user to confirm pinserver-via-QRs
-    char buf[16];
-    const int ret = snprintf(buf, sizeof(buf), "pn to %s", keychain_has_pin() ? "unlock" : "secure");
-    JADE_ASSERT(ret > 0 && ret < sizeof(buf));
-    const char* message[] = { "Visit", "blkstrm.com/", buf };
-    if (!await_qr_back_continue_activity(message, 3, "blkstrm.com/pn", true)) {
-        // User decided against it
-        return false;
-    }
-
-    // Start pinserver/qr handshake process
-    initialisation_source = SOURCE_INTERNAL;
-    show_connect_screen = true;
-    handle_qr_auth(suppress_pin_change_confirmation);
-    return true;
-}
-
-// Offer to communicate with pinserver via QRs
-static bool auth_qr_mode(void)
-{
-    // Standard/normal authentication using QR codes
-    const bool suppress_pin_change_confirmation = false;
-    return auth_qr_mode_ex(suppress_pin_change_confirmation);
-}
-
-// Unlock jade using qr-codes to effect communication with the pinserver
-static bool offer_pinserver_qr_unlock(void)
-{
-    JADE_ASSERT(keychain_has_pin());
-    JADE_ASSERT(!keychain_has_temporary());
-    return auth_qr_mode();
-}
-
-// Screen to select whether the initial connection is via USB, BLE or QR
-static void select_initial_connection(const bool offer_qr_temporary)
-{
-    // Don't offer temporary (qr-mode) if already a temporary wallet
-    JADE_ASSERT(!offer_qr_temporary || !keychain_has_temporary());
-
-    // If there are connection options, the user must choose one
-    // Otherwise this call returns null and we default to USB
-    gui_activity_t* const act_select = make_select_connection_activity_if_required(keychain_has_temporary());
-    gui_activity_t* act = act_select;
-
-    // In advanced-setup, when choosing QRs double check re: temporary-restore/'QR Mode'
-    gui_activity_t* const act_confirm_qr_mode
-        = (act_select && offer_qr_temporary) ? make_confirm_qrmode_activity() : NULL;
-
-    // If no BLE and no camera/QR-scan (ie. no selection screen created) then assume USB
-    initialisation_source = act_select ? SOURCE_NONE : SOURCE_SERIAL;
-    show_connect_screen = initialisation_source != SOURCE_NONE;
-
-    while (initialisation_source == SOURCE_NONE) {
-        gui_set_current_activity(act);
-
-        const int32_t ev_id = gui_activity_wait_button(act, BTN_CONNECT_VIA_USB);
-        if (ev_id == BTN_CONNECT_VIA_USB) {
-            // Set USB/SERIAL source
-            initialisation_source = SOURCE_SERIAL;
-            show_connect_screen = true;
-        } else if (ev_id == BTN_CONNECT_VIA_BLE) {
-            // Set BLE source and ensure ble enabled now and by default
-            initialisation_source = SOURCE_BLE;
-            show_connect_screen = true;
-            if (!ble_enabled()) {
-                const uint8_t ble_flags = storage_get_ble_flags() | BLE_ENABLED;
-                storage_set_ble_flags(ble_flags);
-                ble_start();
-            }
-        } else if (ev_id == BTN_CONNECT_VIA_QR) {
-            // Offer pinserver via qr with urls etc
-            if (act_confirm_qr_mode) {
-                // Double check re: temporary-restore/'QR Mode'
-                act = act_confirm_qr_mode;
-            } else if (auth_qr_mode()) {
-                JADE_ASSERT(initialisation_source == SOURCE_INTERNAL);
-                JADE_ASSERT(show_connect_screen == !keychain_has_temporary());
-            }
-        } else if (ev_id == BTN_CONNECT_QR_PIN) {
-            // Offer pinserver via qr with urls etc
-            if (auth_qr_mode()) {
-                JADE_ASSERT(initialisation_source == SOURCE_INTERNAL);
-                JADE_ASSERT(show_connect_screen == !keychain_has_temporary());
-            }
-        } else if (ev_id == BTN_CONNECT_QR_SCAN) {
-            const char* message[] = { "This wallet will be", "temporary and", "forgotten on reboot" };
-            if (await_continueback_activity(NULL, message, 3, true, "blkstrm.com/qrmode")) {
-                // 'QR-Mode' temporary login only
-                keychain_set_temporary();
-                if (auth_qr_mode()) {
-                    JADE_ASSERT(initialisation_source == SOURCE_INTERNAL);
-                    JADE_ASSERT(show_connect_screen == !keychain_has_temporary());
-                }
-            }
-        } else if (ev_id == BTN_CONNECT_QR_BACK) {
-            act = act_select;
-        } else if (ev_id == BTN_CONNECT_QR_HELP) {
-            await_qr_help_activity("blkstrm.com/qrmode");
-        }
-    }
-}
-
-// Called when the generic QR-scanner sees a valid mnemonic QR
-bool handle_mnemonic_qr(const char* mnemonic)
-{
-    JADE_ASSERT(mnemonic);
-
-    const char* question[] = { "Wallet QR identified.", "Log out and switch", "wallets?" };
-    if (!await_yesno_activity("Switch Wallet", question, 3, true, "blkstrm.com/temporary")) {
-        // User opted against - return true to show qr handled without processing error
-        return true;
-    }
-
-    // Log-out and switch to new wallet
-    const bool assume_qr_mode = (keychain_get_userdata() == SOURCE_INTERNAL);
-    JADE_LOGI("Switching wallets - qrmode: %u", assume_qr_mode);
-
-    const bool temporary_restore = true;
-    if (!derive_keychain(temporary_restore, mnemonic)) {
-        JADE_LOGE("Failed to derive new wallet to switch into");
-        return false;
-    }
-
-    // If the original wallet was in qrmode, remain in qr-mode, otherwise ask user
-    if (assume_qr_mode) {
-        auth_qr_mode();
-    } else {
-        select_initial_connection(!temporary_restore);
-    }
-
-    return true;
-}
-
-// Helper to initialise with mnemonic, and (if successful) request whether the
-// initial connection will be over USB or BLE.
+// Helper to initialise with mnemonic, and (if successful) show the 'connect' screen
+// for the (serial) connection the user must now make.
 static void initialise_wallet(const bool temporary_restore)
 {
-    const bool force_qr_scan = false;
-    bool offer_qr_temporary = false;
-    initialise_with_mnemonic(temporary_restore, force_qr_scan, &offer_qr_temporary);
+    initialise_with_mnemonic(temporary_restore);
     if (keychain_get()) {
-        select_initial_connection(offer_qr_temporary);
+        initialisation_source = SOURCE_SERIAL;
+        show_connect_screen = true;
     }
 }
 
 static bool offer_temporary_wallet_login(void)
 {
     const char* message[] = { "Do you want to", "temporarily log in with", "a recovery phrase?" };
-    if (!await_continueback_activity(NULL, message, 3, true, "blkstrm.com/temporary")) {
+    if (!await_continueback_activity(NULL, message, 3, true)) {
         // User decided against it
         return false;
     }
@@ -914,337 +492,12 @@ static void handle_legal(void)
 }
 #endif
 
-#ifdef CONFIG_BT_ENABLED
-// Reset BLE pairing data
-static void handle_ble_reset(void)
-{
-    const char* question[] = { "Delete Bluetooth", "pairings for all", "bonded devices?" };
-    if (!await_yesno_activity(device_name, question, 3, false, NULL)) {
-        return;
-    }
-
-    if (ble_remove_all_devices()) {
-        await_message_2("Bluetooth pairings", "deleted");
-    } else {
-        await_error_2("Failed to remove all", "Bluetooth pairings!");
-    }
-}
-
-static inline void update_ble_status_item(gui_view_node_t* ble_status_item, const bool enabled)
-{
-    gui_update_text(ble_status_item, enabled ? "Status: Enabled" : "Status: Disabled");
-}
-
-static inline void update_ble_carousel_label(gui_view_node_t* status_textbox, const bool enabled)
-{
-    gui_update_text(status_textbox, enabled ? "Enabled" : "Disabled");
-}
-
-// BLE properties screen
-static void handle_ble(void)
-{
-    uint8_t ble_flags = storage_get_ble_flags();
-    bool enabled = (ble_flags & BLE_ENABLED);
-
-    gui_view_node_t* ble_status_item = NULL;
-    gui_activity_t* const act = make_ble_activity(&ble_status_item);
-    update_ble_status_item(ble_status_item, enabled);
-    gui_set_current_activity(act);
-
-    gui_view_node_t* status_textbox = NULL;
-    gui_activity_t* const act_status = make_carousel_activity("Bluetooth Status", NULL, &status_textbox);
-    update_ble_carousel_label(status_textbox, enabled);
-
-    while (true) {
-        // Show, and await button click
-        gui_set_current_activity(act);
-
-        int32_t ev_id = gui_activity_wait_button(act, BTN_BLE_EXIT);
-        if (ev_id == BTN_BLE_STATUS) {
-            gui_set_current_activity(act_status);
-            while (true) {
-                update_ble_carousel_label(status_textbox, enabled);
-                if (gui_activity_wait_event(act_status, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-                    if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
-                        enabled = !enabled; // Just toggle label at this point
-                    } else if (ev_id == gui_get_click_event()) {
-                        // Done - apply ble change
-                        break;
-                    }
-                }
-            }
-
-            // Start/stop BLE and persist pref/flags
-            if (enabled) {
-                if (!ble_enabled()) {
-                    // Only start BLE immediately if not using some other interface
-                    if (keychain_get_userdata() == SOURCE_NONE) {
-                        ble_start();
-                    } else {
-                        await_message_3("Bluetooth will be", "started on logout", "or disconnection");
-                    }
-                }
-                ble_flags |= BLE_ENABLED;
-                storage_set_ble_flags(ble_flags);
-            } else {
-                if (ble_enabled()) {
-                    ble_stop();
-                }
-                ble_flags &= ~BLE_ENABLED;
-                storage_set_ble_flags(ble_flags);
-            }
-            update_ble_status_item(ble_status_item, enabled);
-        } else if (ev_id == BTN_BLE_RESET_PAIRING) {
-            handle_ble_reset();
-        } else if (ev_id == BTN_BLE_HELP) {
-            await_qr_help_activity("blkstrm.com/bluetooth");
-        } else if (ev_id == BTN_BLE_EXIT) {
-            // Done
-            break;
-        }
-    }
-}
-#else
-static void handle_ble(void) { await_message_2("BLE disabled in", "this firmware"); }
-
-#endif // CONFIG_BT_ENABLED
-
 static void handle_change_pin(void)
 {
     // Set flag to change pin on next successful auth/unlock
     const char* message[] = { "Change your PIN", "after unlocking Jade?" };
-    const bool change_pin = await_yesno_activity("Change PIN", message, 2, true, NULL);
+    const bool change_pin = await_yesno_activity("Change PIN", message, 2, true);
     set_request_change_pin(change_pin);
-}
-
-#ifdef CONFIG_HAS_CAMERA
-static bool handle_change_pin_qr(void)
-{
-    // Request/start a qr unlock
-    // NOTE: we suppress the pin-change confirmation mid-handling,
-    // as we ask up-front before the process is initiated.
-    const bool suppress_pin_change_confirmation = true;
-    const char* message[] = { "Do you want to", "change your PIN now", "using QR codes?" };
-    if (!await_yesno_activity("Change PIN", message, 3, true, NULL)
-        || !auth_qr_mode_ex(suppress_pin_change_confirmation)) {
-        return false;
-    }
-
-    // Cache the existing 'source' userdata so it can be re-instated after a
-    // successful pin-change and re-login (otherwise we'd be left in QR mode)
-    internal_relogin_source = keychain_get_userdata();
-
-    // Set flag to change pin on next successful auth/unlock and log out of
-    // the current session (note the qr unlock has already been initiated).
-    // Return to main loop to handle the qr unlock
-    set_request_change_pin(true);
-    keychain_clear();
-    return true;
-}
-#endif // CONFIG_HAS_CAMERA
-
-// Helper to delete a wallet registration record after user confirms
-static bool offer_delete_registered_wallet(const char* name, const bool is_multisig)
-{
-    JADE_ASSERT(name);
-
-    if (!await_yesno_activity_critical("Delete Wallet", &name, 1, false, "blkstrm.com/wallets")) {
-        return false;
-    }
-
-    const bool erased
-        = is_multisig ? storage_erase_multisig_registration(name) : storage_erase_descriptor_registration(name);
-    if (!erased) {
-        await_error_2("Failed to delete", "registered wallet!");
-        return false;
-    }
-
-    await_message_2("Registered Wallet", "Deleted");
-    return true;
-}
-
-static void handle_registered_wallets(void)
-{
-    char multisig_names[MAX_MULTISIG_REGISTRATIONS][NVS_KEY_NAME_MAX_SIZE]; // Sufficient
-    const size_t num_multisig_names = sizeof(multisig_names) / sizeof(multisig_names[0]);
-    size_t num_multisigs = 0;
-    bool done = storage_get_all_multisig_registration_names(multisig_names, num_multisig_names, &num_multisigs);
-    JADE_ASSERT(done);
-
-    char descriptor_names[MAX_DESCRIPTOR_REGISTRATIONS][NVS_KEY_NAME_MAX_SIZE]; // Sufficient
-    const size_t num_descriptor_names = sizeof(descriptor_names) / sizeof(descriptor_names[0]);
-    size_t num_descriptors = 0;
-    done = storage_get_all_descriptor_registration_names(descriptor_names, num_descriptor_names, &num_descriptors);
-    JADE_ASSERT(done);
-
-    const size_t num_registered_wallets = num_multisigs + num_descriptors;
-    if (!num_registered_wallets) {
-        await_message_2("No additional wallets", "registered");
-        return;
-    }
-
-    bool is_multisig = false;
-    const char* wallet_name = NULL;
-    if (!select_registered_wallet(
-            multisig_names, num_multisigs, descriptor_names, num_descriptors, &wallet_name, &is_multisig)
-        || !wallet_name) {
-        // No wallet selected
-        return;
-    }
-
-    uint8_t fingerprint[BIP32_KEY_FINGERPRINT_LEN];
-    wallet_get_fingerprint(fingerprint, sizeof(fingerprint));
-    signer_t* const signer_details = JADE_CALLOC(MAX_ALLOWED_SIGNERS, sizeof(signer_t));
-    char* blinding_key = NULL;
-
-    done = false;
-    while (!done) {
-        // View/export/delete wallet
-        int32_t ev_id;
-        gui_activity_t* const act_wallet = make_view_delete_wallet_activity(wallet_name, is_multisig);
-        gui_set_current_activity_ex(act_wallet, true);
-        if (gui_activity_wait_event(act_wallet, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-            if (ev_id == BTN_BACK) {
-                done = true;
-                continue;
-            }
-
-            if (ev_id == BTN_DELETE_WALLET) {
-                done = offer_delete_registered_wallet(wallet_name, is_multisig);
-                continue;
-            }
-
-            if (ev_id != BTN_EXPORT_WALLET && ev_id != BTN_VIEW_WALLET) {
-                // Unexpected event - ignore
-                continue;
-            }
-
-            // Display or export
-            if (is_multisig) {
-                // Load selected multisig record from storage given the name
-                // Note we pass signer_t structs here to retrieve full signer details
-                const char* errmsg = NULL;
-                multisig_data_t multisig_data;
-                size_t num_signer_details = 0;
-                const bool is_valid = multisig_load_from_storage(
-                    wallet_name, &multisig_data, signer_details, MAX_ALLOWED_SIGNERS, &num_signer_details, &errmsg);
-                JADE_ASSERT(num_signer_details <= MAX_ALLOWED_SIGNERS);
-
-                // We will display the names of invalid entries, just log any message
-                if (errmsg) {
-                    JADE_LOGW("%s", errmsg);
-                }
-
-                if (ev_id == BTN_EXPORT_WALLET) {
-                    // Export as QR
-                    if (!is_valid || num_signer_details != multisig_data.num_xpubs) {
-                        JADE_LOGW("Unable to export multisig details - invalid or incomplete");
-                        await_error_2("Unable to export", "wallet details");
-                        continue;
-                    }
-
-                    // Warning for unsorted multisig, as this is not strictly handled by the original
-                    // common file format and may not be supported by the importing wallet.
-                    if (!multisig_data.sorted) {
-                        await_message_4(
-                            "Exporting unsorted", "multisig - ensure the", "wallet app supports", "this configuration");
-                    }
-                    display_processing_message_activity();
-
-                    // Create output file
-                    const size_t output_len = MULTISIG_FILE_MAX_LEN(num_signer_details);
-                    char* const output = JADE_MALLOC(output_len);
-                    size_t written = 0;
-                    if (!multisig_create_export_file(wallet_name, &multisig_data, signer_details, num_signer_details,
-                            output, output_len, &written)) {
-                        JADE_LOGE("Failed to export multisig details");
-                        await_error_2("Unable to export", "wallet details");
-                        free(output);
-                        continue;
-                    }
-
-                    // Get as cbor bytes
-                    const char* message[] = { "Export", "Multisig", "wallet" };
-                    if (!display_bcur_bytes_qr(message, 3, (const uint8_t*)output, written, "blkstrm.com/wallets")) {
-                        JADE_LOGE("Failed to create multisig export details QR code");
-                        await_error_2("Unable to export", "wallet details");
-                        free(output);
-                        continue;
-                    }
-
-                    // Done
-                    free(output);
-                } else {
-                    // Display details on screen
-                    JADE_ASSERT(ev_id == BTN_VIEW_WALLET);
-
-                    char* master_blinding_key_hex = NULL;
-                    if (is_valid && multisig_data.master_blinding_key_len) {
-                        JADE_WALLY_VERIFY(wally_hex_from_bytes(multisig_data.master_blinding_key,
-                            multisig_data.master_blinding_key_len, &master_blinding_key_hex));
-                    }
-
-                    // We are not confirming or writing-to-storage
-                    const bool initial_confirmation = false;
-                    const bool overwriting = false;
-                    if (!show_multisig_activity(wallet_name, multisig_data.sorted, multisig_data.threshold,
-                            multisig_data.num_xpubs, signer_details, num_signer_details, master_blinding_key_hex,
-                            fingerprint, sizeof(fingerprint), initial_confirmation, overwriting, is_valid)) {
-                        // Delete record ?
-                        done = offer_delete_registered_wallet(wallet_name, is_multisig);
-                    }
-
-                    if (master_blinding_key_hex) {
-                        JADE_WALLY_VERIFY(wally_free_string(master_blinding_key_hex));
-                    }
-                }
-            } else {
-                // Load selected descriptor record from storage given the name
-                const char* errmsg = NULL;
-                descriptor_data_t descriptor;
-                const bool is_valid = descriptor_load_from_storage(wallet_name, &descriptor, &errmsg);
-
-                // We will display the names of invalid entries, just log any message
-                if (errmsg) {
-                    JADE_LOGW("%s", errmsg);
-                }
-
-                // No option to export (atm)
-                JADE_ASSERT(ev_id == BTN_VIEW_WALLET);
-
-                // Free any blinding_key from a previous pass through the loop
-                if (blinding_key) {
-                    JADE_WALLY_VERIFY(wally_free_string(blinding_key));
-                    blinding_key = NULL;
-                }
-
-                // Get signer info from descriptor
-                size_t num_signer_details = 0;
-                if (!descriptor_get_signers(wallet_name, &descriptor, NETWORK_NONE, NULL, signer_details,
-                        MAX_ALLOWED_SIGNERS, &num_signer_details, &blinding_key, &errmsg)) {
-                    JADE_LOGE("Failed to load signer information from descriptor data");
-                    await_error_2("Unable to load", "signer details");
-                    continue;
-                }
-
-                // We are not confirming or writing-to-storage
-                const bool initial_confirmation = false;
-                const bool overwriting = false;
-                if (!show_descriptor_activity(wallet_name, &descriptor, blinding_key, signer_details,
-                        num_signer_details, fingerprint, sizeof(fingerprint), NETWORK_NONE, initial_confirmation,
-                        overwriting, is_valid)) {
-                    // Delete record ?
-                    done = offer_delete_registered_wallet(wallet_name, is_multisig);
-                }
-            }
-        }
-    }
-
-    // Free any signer / blinding key details
-    free(signer_details);
-    if (blinding_key) {
-        JADE_WALLY_VERIFY(wally_free_string(blinding_key));
-    }
 }
 
 static void set_wallet_erase_pin(void)
@@ -1286,7 +539,7 @@ static void set_wallet_erase_pin(void)
         } else {
             // Pins mismatch - try again
             const char* message[] = { "Pin mismatch,", "please try again." };
-            if (!await_continueback_activity(NULL, message, 2, true, NULL)) {
+            if (!await_continueback_activity(NULL, message, 2, true)) {
                 // Abandon
                 break;
             }
@@ -1327,8 +580,6 @@ static void handle_wallet_erase_pin(void)
                 storage_erase_wallet_erase_pin();
 
                 await_message_2("Wallet-Erase PIN", "deleted");
-            } else if (ev_id == BTN_WALLET_ERASE_PIN_HELP) {
-                await_qr_help_activity("blkstrm.com/duress");
             } else if (ev_id == BTN_WALLET_ERASE_PIN_EXIT) {
                 // Done
                 break;
@@ -1414,8 +665,6 @@ static void handle_passphrase_prefs()
                 }
             }
             update_menu_item(method_item, "Method", passphrase_method_desc_from_flags(type));
-        } else if (ev_id == BTN_PASSPHRASE_HELP) {
-            await_qr_help_activity("blkstrm.com/passphrase");
         } else if (ev_id == BTN_PASSPHRASE_EXIT) {
             // Done
             break;
@@ -1428,294 +677,6 @@ static void handle_passphrase_prefs()
         keychain_set_passphrase_type(type);
         keychain_persist_key_flags();
     }
-}
-
-// Helper to delete an otp record after user confirms
-static bool delete_otp_record(const char* otpname)
-{
-    JADE_ASSERT(otpname);
-
-    if (!await_yesno_activity_critical("Delete OTP Record", &otpname, 1, false, "blkstrm.com/otp")) {
-        return false;
-    }
-
-    if (!storage_erase_otp(otpname)) {
-        await_error_2("Failed to delete", "OTP record!");
-        return false;
-    }
-
-    await_message("OTP Record Deleted");
-    return true;
-}
-
-static bool show_otp_detail_options_activity(
-    const otpauth_ctx_t* otp_ctx, const bool initial_confirmation, const bool is_valid, const bool show_delete_btn)
-{
-    JADE_ASSERT(otp_ctx);
-    JADE_ASSERT(otp_ctx->name);
-
-    gui_activity_t* const act = make_view_export_otp_activity(otp_ctx->name);
-    int32_t ev_id;
-
-    while (true) {
-        gui_set_current_activity(act);
-
-        if (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-            if (ev_id == BTN_BACK) {
-                return true;
-            } else if (ev_id == BTN_OTP_DETAILS_VIEW) {
-                show_otp_details_activity(otp_ctx, initial_confirmation, is_valid, show_delete_btn);
-            } else if (ev_id == BTN_OTP_DETAILS_EXPORT) {
-                show_otp_uri_qr_activity(otp_ctx);
-            }
-        }
-    }
-    return true;
-}
-// HOTP token-code fixed
-static bool display_hotp_screen(const otpauth_ctx_t* otp_ctx, const char* token, const bool confirm_only)
-{
-    JADE_ASSERT(otp_is_valid(otp_ctx));
-    JADE_ASSERT(token);
-
-    gui_activity_t* const act = make_show_hotp_code_activity(otp_ctx->name, token, confirm_only);
-
-    while (true) {
-        gui_set_current_activity(act);
-
-        const int32_t ev_id = gui_activity_wait_button(act, BTN_OTP_RETAIN_CONFIRM);
-        if (ev_id == BTN_OTP_DETAILS) {
-            const bool is_valid = true; // asserted above
-            const bool initial_confirmation = false;
-            const bool show_delete_btn = false;
-            const bool retain
-                = show_otp_detail_options_activity(otp_ctx, initial_confirmation, is_valid, show_delete_btn);
-            JADE_ASSERT(retain); // should be no 'discard' option
-        } else if (ev_id == BTN_OTP_DISCARD_DELETE) {
-            if (confirm_only || delete_otp_record(otp_ctx->name))
-                return false;
-        } else if (ev_id == BTN_OTP_RETAIN_CONFIRM) {
-            return true;
-        }
-    }
-}
-
-// TOTP token-code display updates with passage of time (unless flagged not to)
-static bool display_totp_screen(otpauth_ctx_t* otp_ctx, uint64_t epoch_value, char* token, const size_t token_len,
-    const bool confirm_only, const bool auto_update)
-{
-    JADE_ASSERT(otp_is_valid(otp_ctx));
-    JADE_ASSERT(otp_ctx->otp_type == OTPTYPE_TOTP);
-    JADE_ASSERT(token);
-
-    char timestr[32];
-    ctime_r((time_t*)&epoch_value, timestr);
-
-    gui_view_node_t* txt_ts = NULL;
-    gui_view_node_t* txt_code = NULL;
-    progress_bar_t time_left = {};
-    gui_activity_t* const act
-        = make_show_totp_code_activity(otp_ctx->name, timestr, token, confirm_only, &time_left, &txt_ts, &txt_code);
-    JADE_ASSERT(txt_ts);
-    JADE_ASSERT(txt_code);
-    gui_set_current_activity(act);
-    vTaskDelay(100 / portTICK_PERIOD_MS);
-
-    // Make an event-data structure to track events - attached to the activity
-    wait_event_data_t* const event_data = gui_activity_make_wait_event_data(act);
-    JADE_ASSERT(event_data);
-
-    // Register for button events
-    gui_activity_register_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, event_data);
-    int32_t ev_id;
-
-    // Token code updates with time (unless explicitly specified otherwise - eg. test fixed value)
-    uint8_t count = epoch_value % otp_ctx->period;
-    uint8_t last_count = count;
-    while (true) {
-        gui_set_current_activity(act);
-
-        // Update values
-        if (auto_update) {
-            switch (otp_set_default_value(otp_ctx, &epoch_value)) {
-            case OTP_ERR_TOTP_TIME: {
-                await_error_3("Failed to fetch time.", "Unlock with the", "Blockstream app.");
-                return false;
-            }
-            case OTP_ERR_HOTP_COUNTER: {
-                await_error_2("Failed to fetch", "counter!");
-                return false;
-            }
-            case OTP_ERR_OK:
-                break;
-            }
-            ctime_r((time_t*)&epoch_value, timestr);
-            gui_update_text(txt_ts, timestr);
-
-            count = epoch_value % otp_ctx->period;
-            if (count < last_count) {
-                // Wrapped - token code should have changed
-                if (!otp_get_auth_code(otp_ctx, token, token_len)) {
-                    await_error_2("Failed to calculate", "OTP!");
-                    return false;
-                }
-                gui_update_text(txt_code, token);
-            }
-            last_count = count;
-        }
-
-        // NOTE: this is outside the 'auto-update' check as the
-        // progress-bar needs to be updated at least once.
-        update_progress_bar(&time_left, otp_ctx->period, count);
-
-        // In a debug unattended ci build, assume 'accept' button pressed after a short delay
-#ifndef CONFIG_DEBUG_UNATTENDED_CI
-        // update every 1s
-        const bool ret = sync_wait_event(event_data, NULL, &ev_id, NULL, 1000 / portTICK_PERIOD_MS) == ESP_OK;
-#else
-        sync_wait_event(event_data, NULL, &ev_id, NULL, CONFIG_DEBUG_UNATTENDED_CI_TIMEOUT_MS / portTICK_PERIOD_MS);
-        const bool ret = true;
-        ev_id = BTN_OTP_RETAIN_CONFIRM;
-#endif
-
-        if (ret) {
-            if (ev_id == BTN_OTP_DETAILS) {
-                const bool is_valid = true; // asserted above
-                const bool initial_confirmation = false;
-                const bool show_delete_btn = false;
-                const bool retain
-                    = show_otp_detail_options_activity(otp_ctx, initial_confirmation, is_valid, show_delete_btn);
-                JADE_ASSERT(retain); // should be no 'discard' option
-            } else if (ev_id == BTN_OTP_DISCARD_DELETE) {
-                if (confirm_only || delete_otp_record(otp_ctx->name))
-                    return false;
-            } else if (ev_id == BTN_OTP_RETAIN_CONFIRM) {
-                return true;
-            }
-        }
-    }
-}
-
-bool display_otp_screen(otpauth_ctx_t* otp_ctx, const uint64_t value, char* token, const size_t token_len,
-    const bool confirm_only, const bool auto_update)
-{
-    JADE_ASSERT(otp_is_valid(otp_ctx));
-    JADE_ASSERT(token);
-
-    if (otp_ctx->otp_type == OTPTYPE_TOTP) {
-        // Token code updates with time (unless explicitly specified otherwise - eg. test fixed value)
-        return display_totp_screen(otp_ctx, value, token, token_len, confirm_only, auto_update);
-    } else {
-        // NOTE: the 'auto_update' flag is ignored as the hotp counter does not change without
-        // the caller making an entirely new 'get token code' request - so the value is fixed.
-        // Also, ignore counter value as not displayed.
-        return display_hotp_screen(otp_ctx, token, confirm_only);
-    }
-}
-
-static bool show_otp_code(otpauth_ctx_t* otp_ctx)
-{
-    JADE_ASSERT(otp_is_valid(otp_ctx));
-
-    // Update context with current default 'moving' element
-    uint64_t value = 0;
-    switch (otp_set_default_value(otp_ctx, &value)) {
-    case OTP_ERR_TOTP_TIME: {
-        await_error_3("Failed to fetch time.", "Unlock with the", "Blockstream app.");
-        return false;
-    }
-    case OTP_ERR_HOTP_COUNTER: {
-        await_error_2("Failed to fetch", "counter!");
-        return false;
-    }
-    case OTP_ERR_OK:
-        break;
-    }
-
-    // Calculate token
-    char token[OTP_MAX_TOKEN_LEN];
-    if (!otp_get_auth_code(otp_ctx, token, sizeof(token))) {
-        await_error_2("Failed to calculate", "OTP!");
-        return false;
-    }
-
-    // totp token/code updates with time
-    const bool auto_update = true;
-    const bool confirm_only = false;
-    display_otp_screen(otp_ctx, value, token, sizeof(token), confirm_only, auto_update);
-    return true;
-}
-
-static void handle_view_otps(void)
-{
-    char names[OTP_MAX_RECORDS][NVS_KEY_NAME_MAX_SIZE]; // Sufficient
-    const size_t num_names = sizeof(names) / sizeof(names[0]);
-    size_t num_otp_records = 0;
-    bool done = storage_get_all_otp_names(names, num_names, &num_otp_records);
-    JADE_ASSERT(done);
-
-    if (num_otp_records == 0) {
-        await_message_2("No OTP records", "registered");
-        return;
-    }
-
-    size_t selected = 0;
-    gui_view_node_t* otpname = NULL;
-    gui_activity_t* const act = make_carousel_activity("View OTP", NULL, &otpname);
-    gui_update_text(otpname, names[selected]);
-    gui_set_current_activity(act);
-    int32_t ev_id;
-
-    const size_t limit = num_otp_records + 1;
-    done = false;
-    while (!done) {
-        JADE_ASSERT(selected <= limit);
-        gui_update_text(otpname, selected < num_otp_records ? names[selected] : "[Cancel]");
-
-        if (gui_activity_wait_event(act, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-            switch (ev_id) {
-            case GUI_WHEEL_LEFT_EVENT:
-                selected = (selected + limit - 1) % limit;
-                break;
-
-            case GUI_WHEEL_RIGHT_EVENT:
-                selected = (selected + 1) % limit;
-                break;
-
-            default:
-                if (ev_id == gui_get_click_event()) {
-                    done = true;
-                    break;
-                }
-            }
-        }
-    }
-    if (selected >= num_otp_records) {
-        // Back/exit
-        return;
-    }
-
-    // Load selected OTP record from storage given the name
-    JADE_ASSERT(selected < num_otp_records);
-    char otp_uri[OTP_MAX_URI_LEN];
-    SENSITIVE_PUSH(otp_uri, sizeof(otp_uri));
-    otpauth_ctx_t otp_ctx = { .name = names[selected] };
-
-    size_t written = 0;
-    const bool is_valid = otp_load_uri(names[selected], otp_uri, sizeof(otp_uri), &written) && written
-        && otp_uri_to_ctx(otp_uri, written, &otp_ctx) && otp_is_valid(&otp_ctx);
-
-    // We will display the names of invalid entries and allow the user to delete
-    if (!is_valid || !show_otp_code(&otp_ctx)) {
-        JADE_LOGE("Error loading or executing otp record: %s", names[selected]);
-        const bool initial_confirmation = false;
-        const bool show_delete_btn = true;
-        if (!show_otp_detail_options_activity(&otp_ctx, initial_confirmation, is_valid, show_delete_btn)) {
-            // Delete invalid record
-            delete_otp_record(otp_ctx.name);
-        }
-    }
-    SENSITIVE_POP(otp_uri);
 }
 
 // NOTE: Only boards listed here have brightness controls
@@ -1942,53 +903,6 @@ static void handle_flip_orientation(void)
     }
 }
 
-#if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_BOARD_TYPE_JADE_ANY)
-static void handle_camera_rotate(void)
-{
-    // Toggle the extra 180-degree camera image rotation - takes effect
-    // next time the camera is used
-    const uint8_t gui_flags = storage_get_gui_flags();
-    storage_set_gui_flags(gui_flags ^ GUI_FLAGS_CAMERA_ROTATED);
-}
-#endif
-
-#ifdef CONFIG_HAS_CAMERA
-static void handle_pinserver_scan(void)
-{
-    if (keychain_has_pin()) {
-        // Not allowed if wallet initialised
-        await_error_3("Set Oracle not", "permitted once", "wallet initialized");
-        return;
-    }
-
-    char* type;
-    uint8_t* data = NULL;
-    size_t data_len = 0;
-    if (!bcur_scan_qr(NULL, &type, &data, &data_len, 0, "blkstrm.com/oracle")) {
-        // Scan aborted
-        JADE_ASSERT(!type);
-        JADE_ASSERT(!data);
-        return;
-    }
-
-    if (!type || strcasecmp(type, BCUR_TYPE_JADE_UPDPS) || !data || !data_len) {
-        await_error("Failed to parse Oracle data");
-        goto cleanup;
-    }
-
-    if (!handle_update_pinserver_qr(data, data_len)) {
-        JADE_LOGD("Failed to persist Oracle details");
-        goto cleanup;
-    }
-
-    await_message("Oracle details updated");
-
-cleanup:
-    free(type);
-    free(data);
-}
-#endif // CONFIG_HAS_CAMERA
-
 static void handle_pinserver_reset(void)
 {
     if (keychain_has_pin()) {
@@ -1998,7 +912,7 @@ static void handle_pinserver_reset(void)
     }
 
     const char* question[] = { "Reset Oracle details", "and certificate?" };
-    if (await_yesno_activity("Reset Oracle", question, 2, false, NULL)) {
+    if (await_yesno_activity("Reset Oracle", question, 2, false)) {
         if (!reset_pinserver()) {
             await_error("Error resetting Oracle");
         }
@@ -2027,8 +941,7 @@ static void handle_info_detail_screen(const char* title, const char* detail)
     JADE_ASSERT(title);
     JADE_ASSERT(detail);
 
-    const bool show_help_btn = false;
-    gui_activity_t* const act = make_show_single_value_activity(title, detail, show_help_btn);
+    gui_activity_t* const act = make_show_single_value_activity(title, detail);
     gui_set_current_activity(act);
     while (!gui_activity_wait_event(act, GUI_BUTTON_EVENT, BTN_BACK, NULL, NULL, NULL, 0)) {
         // await button press
@@ -2036,38 +949,6 @@ static void handle_info_detail_screen(const char* title, const char* detail)
 }
 
 static void handle_display_fwversion(void) { handle_info_detail_screen("Firmware Version", running_app_info.version); }
-
-static void handle_display_mac_address(void)
-{
-    char mac[18] = "NO BLE";
-#ifdef CONFIG_BT_ENABLED
-    char* hexout = NULL;
-    JADE_WALLY_VERIFY(wally_hex_from_bytes((uint8_t*)macid, 6, &hexout));
-
-    mac[0] = safe_toupper(hexout[0]);
-    mac[1] = safe_toupper(hexout[1]);
-    mac[2] = ':';
-    mac[3] = safe_toupper(hexout[2]);
-    mac[4] = safe_toupper(hexout[3]);
-    mac[5] = ':';
-    mac[6] = safe_toupper(hexout[4]);
-    mac[7] = safe_toupper(hexout[5]);
-    mac[8] = ':';
-    mac[9] = safe_toupper(hexout[6]);
-    mac[10] = safe_toupper(hexout[7]);
-    mac[11] = ':';
-    mac[12] = safe_toupper(hexout[8]);
-    mac[13] = safe_toupper(hexout[9]);
-    mac[14] = ':';
-    mac[15] = safe_toupper(hexout[10]);
-    mac[16] = safe_toupper(hexout[11]);
-    mac[17] = '\0';
-
-    JADE_WALLY_VERIFY(wally_free_string(hexout));
-#endif
-
-    handle_info_detail_screen("MAC Address", mac);
-}
 
 #ifdef CONFIG_HAS_BATTERY
 static void handle_display_battery_volts(void)
@@ -2104,56 +985,6 @@ static void handle_display_battery_volts(void)
 }
 #endif // CONFIG_HAS_BATTERY
 
-static void update_network_menu_label(gui_view_node_t* network_type_item)
-{
-    JADE_ASSERT(network_type_item);
-    const network_type_t type = keychain_get_network_type_restriction();
-    const char* label = type == NETWORK_TYPE_TEST ? "Network: Testnet" : "Network: Mainnet";
-    gui_update_text(network_type_item, label);
-}
-
-static void update_network_carousel_item(gui_view_node_t* network_type_item, const network_type_t type)
-{
-    JADE_ASSERT(network_type_item);
-    const char* label = type == NETWORK_TYPE_TEST ? "Testnet" : "Mainnet";
-    gui_update_text(network_type_item, label);
-}
-
-static void handle_network_type(gui_view_node_t* network_type_item)
-{
-    JADE_ASSERT(network_type_item);
-
-    // Only expected for QR Mode atm
-    JADE_ASSERT(keychain_get() && keychain_get_userdata() == SOURCE_INTERNAL);
-
-    network_type_t type = keychain_get_network_type_restriction();
-
-    gui_view_node_t* network_textbox = NULL;
-    gui_activity_t* const act_network = make_carousel_activity("Network Type", NULL, &network_textbox);
-    update_network_carousel_item(network_textbox, type);
-
-    // Show, and await button click
-    gui_set_current_activity(act_network);
-
-    int32_t ev_id;
-    while (true) {
-        if (gui_activity_wait_event(act_network, GUI_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-            if (ev_id == GUI_WHEEL_LEFT_EVENT || ev_id == GUI_WHEEL_RIGHT_EVENT) {
-                type = type == NETWORK_TYPE_TEST ? NETWORK_TYPE_MAIN
-                                                 : NETWORK_TYPE_TEST; // Just toggle label at this point
-                update_network_carousel_item(network_textbox, type);
-            } else if (ev_id == gui_get_click_event()) {
-                // Done - apply network change
-                break;
-            }
-        }
-    }
-
-    keychain_clear_network_type_restriction();
-    keychain_set_network_type_restriction(type);
-    update_network_menu_label(network_type_item);
-}
-
 // Create the appropriate 'Settings' menu
 static gui_activity_t* create_settings_menu(const bool startup_menu)
 {
@@ -2185,13 +1016,6 @@ static void handle_settings(const bool startup_menu)
     // hw uninitialised and not unlocked/no wallet loaded (ie. no temporary signer)
     const bool hw_locked_uninitialised = !keychain_get() && !keychain_has_pin();
 
-    // hw initialised and that wallet has been unlocked with PIN (ie not a temporary signer)
-    const bool hw_pin_unlocked = keychain_get() && keychain_has_pin() && !keychain_has_temporary();
-
-    // hw initialised with internal message source (ie. QR-mode)
-    const bool hw_qr_mode = keychain_get() && keychain_get_userdata() == SOURCE_INTERNAL;
-    gui_view_node_t* network_type_item = NULL;
-
     // NOTE: menu navigation frees prior screens, as the navigation is
     // potentially unbound with all the back and forward buttons.
     bool done = false;
@@ -2208,18 +1032,9 @@ static void handle_settings(const bool startup_menu)
             break;
 
         case BTN_SETTINGS_DEVICE_EXIT:
-        case BTN_SETTINGS_WALLET_EXIT:
-        case BTN_SETTINGS_AUTHENTICATION_EXIT:
         case BTN_SETTINGS_PINSERVER_EXIT:
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-        case BTN_SETTINGS_USBSTORAGE_EXIT:
-#endif
             // Change to base 'Settings' menu
             act = create_settings_menu(startup_menu);
-            break;
-        case BTN_SETTINGS_WALLET:
-            // Change to 'Wallet' menu
-            act = make_wallet_settings_activity();
             break;
 
         case BTN_SETTINGS_DEVICE:
@@ -2247,33 +1062,12 @@ static void handle_settings(const bool startup_menu)
         case BTN_SETTINGS_PREFS:
         case BTN_SETTINGS_DISPLAY_EXIT:
             // Change to 'Preferences' menu (Settings)
-            // Only pass the qr_mode_network_item if we're in QR mode
-            act = make_prefs_settings_activity(hw_locked_initialised, hw_qr_mode ? &network_type_item : NULL);
-            if (network_type_item) {
-                update_network_menu_label(network_type_item);
-            }
+            act = make_prefs_settings_activity(hw_locked_initialised);
             break;
 
         case BTN_SETTINGS_DISPLAY:
             // Change to 'Device' menu
             act = make_display_settings_activity();
-            break;
-
-        case BTN_SETTINGS_AUTHENTICATION:
-        case BTN_SETTINGS_OTP_EXIT:
-            // Change to 'Authentication' menu
-            act = make_authentication_activity(hw_pin_unlocked);
-            break;
-
-        case BTN_SETTINGS_OTP:
-        case BTN_SETTINGS_OTP_NEW_EXIT:
-            // Change to 'OTP' menu
-            act = make_otp_activity();
-            break;
-
-        case BTN_SETTINGS_OTP_NEW:
-            // Change to 'New OTP' menu
-            act = make_new_otp_activity();
             break;
 
         case BTN_SETTINGS_PINSERVER:
@@ -2284,10 +1078,6 @@ static void handle_settings(const bool startup_menu)
         // Screen handling
         case BTN_SETTINGS_INFO_FWVERSION:
             handle_display_fwversion();
-            break;
-
-        case BTN_SETTINGS_DEVICE_INFO_MAC:
-            handle_display_mac_address();
             break;
 
 #ifdef CONFIG_HAS_BATTERY
@@ -2304,23 +1094,9 @@ static void handle_settings(const bool startup_menu)
             handle_idle_timeout();
             break;
 
-        case BTN_SETTINGS_NETWORK_TYPE:
-            handle_network_type(network_type_item);
-            break;
-
-        case BTN_SETTINGS_BLE:
-            handle_ble();
-            break;
-
         case BTN_SETTINGS_CHANGE_PIN:
             handle_change_pin();
             break;
-
-#ifdef CONFIG_HAS_CAMERA
-        case BTN_SETTINGS_CHANGE_PIN_QR:
-            done = handle_change_pin_qr();
-            break;
-#endif
 
 // NOTE: Only boards listed here have brightness controls
 #if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)                                     \
@@ -2335,14 +1111,6 @@ static void handle_settings(const bool startup_menu)
             handle_flip_orientation();
             break;
 
-#if defined(CONFIG_HAS_CAMERA) && !defined(CONFIG_BOARD_TYPE_JADE_ANY)
-        case BTN_SETTINGS_DISPLAY_CAMERA_ROTATE:
-            handle_camera_rotate();
-            // remake parent screen to update the menu item label
-            act = make_display_settings_activity();
-            break;
-#endif
-
         case BTN_SETTINGS_DISPLAY_THEME:
             handle_display_theme();
             // remake parent screen to update colours
@@ -2354,34 +1122,12 @@ static void handle_settings(const bool startup_menu)
             handle_passphrase_prefs();
             break;
 
-        case BTN_SETTINGS_REGISTERED_WALLETS:
-            // Potentially shows so many screens, menu screen will have been freed
-            handle_registered_wallets();
-            act = make_wallet_settings_activity();
-            break;
-
         case BTN_SETTINGS_WALLET_ERASE_PIN:
             handle_wallet_erase_pin();
             break;
 
         case BTN_SETTINGS_RESET:
             offer_jade_reset();
-            break;
-
-        case BTN_SETTINGS_XPUB_EXPORT:
-            display_xpub_qr();
-            break;
-
-        case BTN_SETTINGS_BIP85:
-            handle_bip85_mnemonic();
-            break;
-
-        case BTN_SETTINGS_QR_PINSERVER:
-            // If the user starts the process of interacting with the pinserver via QR codes we must break out
-            // here and not go back to the menu, as a) the 'auth_user' and pinserver messages need to be handled
-            // asap, and b) the process may have invalidated the menu screens/activities we are using here.
-            // ofc if the user declines starting the process, staying in the loop is fine/correct.
-            done = offer_pinserver_qr_unlock();
             break;
 
         case BTN_SETTINGS_TEMPORARY_WALLET_LOGIN:
@@ -2392,59 +1138,9 @@ static void handle_settings(const bool startup_menu)
             done = offer_temporary_wallet_login();
             break;
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-        case BTN_SETTINGS_USBSTORAGE:
-            act = make_usbstorage_settings_activity(keychain_get()); // create menu
-            break;
-
-        case BTN_SETTINGS_USBSTORAGE_FW:
-            // If the ota is initiated, we need to return to the main dispatcher loop
-            // to handle the OTA messages - ie. set 'done' flag to exit this loop.
-            if (ota_allowed(SOURCE_INTERNAL)) {
-                // Set flag that allows usb to be disconnected temporarily
-                // (reset after the next message is processed).
-                tolerate_usb_disconnection = true;
-                done = usbstorage_firmware_ota(NULL);
-            } else {
-                await_error_2("Unlock with PIN before", "initiating firmware update");
-            }
-            break;
-
-        case BTN_SETTINGS_USBSTORAGE_SIGN:
-            JADE_ASSERT(keychain_get());
-            usbstorage_sign_psbt(NULL);
-            act = make_usbstorage_settings_activity(keychain_get()); // re-create menu
-            break;
-
-        case BTN_SETTINGS_USBSTORAGE_EXPORT_XPUB:
-            JADE_ASSERT(keychain_get());
-            usbstorage_export_xpub(NULL);
-            act = make_usbstorage_settings_activity(keychain_get()); // re-create menu
-            break;
-#endif
-        case BTN_SETTINGS_OTP_VIEW:
-            handle_view_otps();
-            break;
-
-#ifdef CONFIG_HAS_CAMERA
-        case BTN_SETTINGS_OTP_NEW_QR:
-            register_otp_qr();
-            break;
-#endif
-
-        case BTN_SETTINGS_OTP_NEW_KB:
-            register_otp_kb_entry();
-            break;
-
         case BTN_SETTINGS_PINSERVER_SHOW:
             show_pinserver_details();
             break;
-
-#ifdef CONFIG_HAS_CAMERA
-        case BTN_SETTINGS_PINSERVER_SCAN_QR:
-            handle_pinserver_scan();
-            break;
-#endif
 
         case BTN_SETTINGS_PINSERVER_RESET:
             handle_pinserver_reset();
@@ -2455,15 +1151,6 @@ static void handle_settings(const bool startup_menu)
             handle_legal();
             break;
 #endif
-
-        // Help screens
-        case BTN_SETTINGS_PINSERVER_HELP:
-            await_qr_help_activity("blkstrm.com/oracle");
-            break;
-
-        case BTN_SETTINGS_OTP_HELP:
-            await_qr_help_activity("blkstrm.com/otp");
-            break;
 
         default:
             // Unexpected event, just ignore
@@ -2508,69 +1195,12 @@ static void handle_session(void)
     }
 }
 
-// Scan seedqr and log in for qr (only) mode
-static bool qr_mode_scan_seedqr(void)
-{
-    const bool temporary_restore = true;
-    const bool force_qr_scan = true;
-    bool offer_qr_temporary = false; // unused - already flagged as temporary wallet
-    initialise_with_mnemonic(temporary_restore, force_qr_scan, &offer_qr_temporary);
-    if (!keychain_get()) {
-        return false;
-    }
-
-    JADE_ASSERT(keychain_has_temporary());
-    return auth_qr_mode();
-}
-
-static void handle_qr_mode(void)
-{
-    gui_activity_t* const act = make_connect_qrmode_activity(device_name);
-    int32_t ev_id;
-
-    bool done = false;
-    while (!done) {
-        gui_set_current_activity(act);
-        if (gui_activity_wait_event(act, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, NULL, &ev_id, NULL, 0)) {
-            switch (ev_id) {
-            case BTN_CONNECT_QR_PIN:
-                done = offer_pinserver_qr_unlock();
-                break;
-
-            case BTN_CONNECT_QR_SCAN:
-                done = qr_mode_scan_seedqr();
-                break;
-
-            case BTN_CONNECT_QR_HELP:
-                await_qr_help_activity("blkstrm.com/qrmode");
-                break;
-
-            case BTN_CONNECT_QR_BACK:
-                done = true;
-                break;
-            }
-        }
-    }
-}
-
 // Process buttons on the dashboard screen
 static void handle_btn(const int32_t btn)
 {
     switch (btn) {
     case BTN_INITIALIZE:
         initialise_wallet(false);
-        break;
-
-    case BTN_SCAN_SEEDQR:
-        qr_mode_scan_seedqr();
-        break;
-
-    case BTN_CONNECT_TO_BACK:
-        select_initial_connection(false);
-        break;
-
-    case BTN_QR_MODE:
-        handle_qr_mode();
         break;
 
     case BTN_SESSION:
@@ -2581,10 +1211,6 @@ static void handle_btn(const int32_t btn)
         handle_settings(false);
         break;
 
-    case BTN_SCAN_QR:
-        handle_scan_qr();
-        break;
-
     // The 'connect' screen
     case BTN_CONNECT:
         show_connect_screen = true;
@@ -2592,10 +1218,6 @@ static void handle_btn(const int32_t btn)
 
     case BTN_CONNECT_BACK:
         show_connect_screen = false;
-        break;
-
-    case BTN_CONNECT_HELP:
-        await_qr_help_activity("blkstrm.com/jadewallets");
         break;
 
     default:
@@ -2630,10 +1252,6 @@ static void display_screen(jade_process_t* process, gui_activity_t* act)
     // Refeed sensor entropy every time we return to dashboard screen
     const TickType_t tick_count = xTaskGetTickCount();
     refeed_entropy(&tick_count, sizeof(tick_count));
-
-    // Ensure the correct/expected connection interface(s) are enabled
-    // depending on whether the user is authenticated and on which interface.
-    enable_connection_interfaces(keychain_get_userdata());
 }
 
 // Display the dashboard ready or welcome screen.  Await messages or user GUI input.
@@ -2656,8 +1274,7 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
         && initialisation_source == initial_connection_selection) {
         // If the last loop did something, ensure the current dashboard screen
         // is displayed. (Doing this too eagerly can either cause unnecessary
-        // screen flicker or can cause the dashboard to overwrite other screens
-        // eg. BLE pairing/bonding confirm screen.)
+        // screen flicker or can cause the dashboard to overwrite other screens.)
         if (acted) {
             display_screen(process, act_dashboard);
         }
@@ -2724,15 +1341,14 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
             main_thread_action = MAIN_THREAD_ACTIVITY_NONE;
         }
 
-        // Ensure to clear any decrypted keychain if in-use ble- or usb- connection lost.
+        // Ensure to clear any decrypted keychain if in-use usb- connection lost.
         // Allow serial to be plugged even if we're not unlocked over serial for eg. charging.
         // NOTE: if this clears a populated keychain then this loop will complete
         // and cause this function to return.
         // NOTE: only applies to a *persisted* keychain - ie if we have a pin set, and *NOT*
         // if this is a temporary/emergency-restore wallet.
         if (initial_has_pin && initial_keychain && !keychain_has_temporary()) {
-            if ((initial_userdata == SOURCE_SERIAL && !tolerate_usb_disconnection && !usb_is_powered())
-                || (initial_userdata == SOURCE_BLE && !ble_connected())) {
+            if (initial_userdata == SOURCE_SERIAL && !usb_is_powered()) {
                 JADE_LOGI("Connection lost - clearing keychain");
                 keychain_clear();
             }
@@ -2796,34 +1412,26 @@ void dashboard_process(void* process_ptr)
     while (true) {
         // Create/set current 'dashboard' screen, then process all events until that
         // dashboard is no longer appropriate - ie. until the keychain is set (or unset).
-        // We have six cases:
+        // We have five cases:
         // 1. Ready - has keys already associated with a message source
         //    - ready screen  (created early and persistent, see above)
-        // 2. Awaiting QR initialisation - this is a special case of either 3. or 4. below
-        //    - just show 'Processing...' screen while we await QR client task
-        // 3. Unused keys - has keys in memory, but not yet connected to an app
+        // 2. Unused keys - has keys in memory, but not yet connected to an app
         //    - connect-to screen
-        // 4. Locked - has persisted/encrypted keys, but no keys in memory
+        // 3. Locked - has persisted/encrypted keys, but no keys in memory
         //    - welcome-back screen
-        // 5. Connect - as above, but user has clicked into the explanatory 'connect' screen
+        // 4. Connect - as above, but user has clicked into the explanatory 'connect' screen
         //    - connect screen
-        // 6. Uninitialised - has no persisted/encrypted keys and no keys in memory
+        // 5. Uninitialised - has no persisted/encrypted keys and no keys in memory
         //    - setup screen
         gui_activity_t* act_dashboard = NULL;
         const bool has_pin = keychain_has_pin();
         const keychain_t* initial_keychain = keychain_get();
 
-        if (awaiting_attestation_data()) {
-            // Blank screen while awaiting attestation data upload
-            act_dashboard = gui_make_activity();
-        } else if (show_connect_screen) {
+        if (show_connect_screen) {
             // Some sort of connection is in progress
-            if (initialisation_source == SOURCE_INTERNAL) {
-                JADE_LOGI("Awaiting QR initialisation");
-                act_dashboard = display_processing_message_activity();
-            } else if (initial_keychain) {
+            if (initial_keychain) {
                 JADE_LOGI("Wallet/keys initialised but not yet saved/authed - showing Connect-To screen");
-                act_dashboard = make_connect_to_activity(device_name, initialisation_source);
+                act_dashboard = make_connect_to_activity(device_name);
                 gui_activity_register_event(
                     act_dashboard, GUI_BUTTON_EVENT, ESP_EVENT_ANY_ID, sync_wait_event_handler, event_data);
             } else {
@@ -2852,7 +1460,7 @@ void dashboard_process(void* process_ptr)
         // This call loops/blocks all the time the user keychain (and related details)
         // remains unchanged.  When it changes we go back round this loop setting
         // a new 'dashboard' screen and re-running the dashboard processing loop.
-        // NOTE: connecting or disconnecting serial or ble will cause any keys to
+        // NOTE: disconnecting serial will cause any keys to
         // be cleared (and bzero'd).
         do_dashboard(process, initial_keychain, has_pin, act_dashboard, event_data);
     }

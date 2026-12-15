@@ -15,10 +15,6 @@ static const char* NVS_KEYS_PARTITION_LABEL = "nvs_key";
 #endif
 
 static const char* const DEFAULT_NAMESPACE = "PIN";
-static const char* const MULTISIG_NAMESPACE = "MULTISIGS";
-static const char* const DESCRIPTOR_NAMESPACE = "DESCRIPTORS";
-static const char* const OTP_NAMESPACE = "OTP";
-static const char* const HOTP_COUNTERS_NAMESPACE = "HOTPC";
 
 static const char* PIN_PRIVATEKEY_FIELD = "privatekey";
 static const char* PIN_COUNTER_FIELD = "counter";
@@ -36,14 +32,11 @@ static const char* NETWORK_TYPE_FIELD = "networktype";
 static const char* IDLE_TIMEOUT_FIELD = "idletimeout";
 static const char* BRIGHTNESS_FIELD = "brightness";
 static const char* GUI_FLAGS_FIELD = "guiflags";
-static const char* BLE_FLAGS_FIELD = "bleflags";
-static const char* QR_FLAGS_FIELD = "qrflags";
 
 // Deprecated/removed keys
 static const char* CLICK_EVENT_FIELD = "clickevent";
 
-static const char* const nvs_namespaces[]
-    = { DEFAULT_NAMESPACE, MULTISIG_NAMESPACE, DESCRIPTOR_NAMESPACE, OTP_NAMESPACE, HOTP_COUNTERS_NAMESPACE };
+static const char* const nvs_namespaces[] = { DEFAULT_NAMESPACE };
 
 // NOTE: esp-idf reserve the final page of nvs entries for internal use (for defrag/consolidation)
 // See: https://github.com/espressif/esp-idf/issues/5247#issuecomment-1048604221
@@ -682,36 +675,6 @@ uint8_t storage_get_gui_flags(void)
     return read_blob_fixed(DEFAULT_NAMESPACE, GUI_FLAGS_FIELD, &gui_flags, sizeof(gui_flags)) ? gui_flags : 0;
 }
 
-bool storage_set_ble_flags(uint8_t flags)
-{
-    return store_blob(DEFAULT_NAMESPACE, BLE_FLAGS_FIELD, &flags, sizeof(flags));
-}
-
-uint8_t storage_get_ble_flags(void)
-{
-    uint8_t flags = 0;
-    return read_blob_fixed(DEFAULT_NAMESPACE, BLE_FLAGS_FIELD, &flags, sizeof(flags)) ? flags : 0;
-}
-
-bool storage_set_qr_flags(uint32_t flags)
-{
-    return store_blob(DEFAULT_NAMESPACE, QR_FLAGS_FIELD, (const uint8_t*)&flags, sizeof(flags));
-}
-
-uint32_t storage_get_qr_flags(void)
-{
-    uint32_t flags = 0;
-    if (!read_blob_fixed(DEFAULT_NAMESPACE, QR_FLAGS_FIELD, (uint8_t*)&flags, sizeof(flags))) {
-        uint16_t legacy_flags = 0; // flags used to be saved as 16bits only
-        if (read_blob_fixed(DEFAULT_NAMESPACE, QR_FLAGS_FIELD, (uint8_t*)&legacy_flags, sizeof(legacy_flags))) {
-            flags = legacy_flags;
-        } else {
-            flags = 0;
-        }
-    }
-    return flags;
-}
-
 bool storage_set_key_flags(uint8_t flags)
 {
     return store_blob(DEFAULT_NAMESPACE, KEY_FLAGS_FIELD, &flags, sizeof(flags));
@@ -734,93 +697,4 @@ bool storage_get_wallet_erase_pin(uint8_t* pin, const size_t pin_len)
 }
 
 bool storage_erase_wallet_erase_pin(void) { return erase_key(DEFAULT_NAMESPACE, WALLET_ERASE_PIN); }
-
-// Generic multisig
-bool storage_set_multisig_registration(const char* name, const uint8_t* registration, const size_t registration_len)
-{
-    return store_blob(MULTISIG_NAMESPACE, name, registration, registration_len);
-}
-
-bool storage_get_multisig_registration(
-    const char* name, uint8_t* registration, const size_t registration_len, size_t* written)
-{
-    return read_blob(MULTISIG_NAMESPACE, name, registration, registration_len, written);
-}
-
-size_t storage_get_multisig_registration_count(void) { return get_entry_count(MULTISIG_NAMESPACE, NVS_TYPE_BLOB); }
-
-bool storage_multisig_name_exists(const char* name) { return key_name_exists(name, MULTISIG_NAMESPACE, NVS_TYPE_BLOB); }
-
-bool storage_get_all_multisig_registration_names(
-    char names[][NVS_KEY_NAME_MAX_SIZE], const size_t num_names, size_t* num_written)
-{
-    return get_all_key_names(MULTISIG_NAMESPACE, NVS_TYPE_BLOB, names, num_names, num_written);
-}
-
-bool storage_erase_multisig_registration(const char* name) { return erase_key(MULTISIG_NAMESPACE, name); }
-
-// Descriptor wallets
-bool storage_set_descriptor_registration(const char* name, const uint8_t* registration, const size_t registration_len)
-{
-    return store_blob(DESCRIPTOR_NAMESPACE, name, registration, registration_len);
-}
-
-bool storage_get_descriptor_registration(
-    const char* name, uint8_t* registration, const size_t registration_len, size_t* written)
-{
-    return read_blob(DESCRIPTOR_NAMESPACE, name, registration, registration_len, written);
-}
-
-size_t storage_get_descriptor_registration_count(void) { return get_entry_count(DESCRIPTOR_NAMESPACE, NVS_TYPE_BLOB); }
-
-bool storage_descriptor_name_exists(const char* name)
-{
-    return key_name_exists(name, DESCRIPTOR_NAMESPACE, NVS_TYPE_BLOB);
-}
-
-bool storage_get_all_descriptor_registration_names(
-    char names[][NVS_KEY_NAME_MAX_SIZE], const size_t num_names, size_t* num_written)
-{
-    return get_all_key_names(DESCRIPTOR_NAMESPACE, NVS_TYPE_BLOB, names, num_names, num_written);
-}
-
-bool storage_erase_descriptor_registration(const char* name) { return erase_key(DESCRIPTOR_NAMESPACE, name); }
-
-// HOTP / TOTP
-bool storage_set_otp_data(const char* name, const uint8_t* data, const size_t data_len)
-{
-    return store_blob(OTP_NAMESPACE, name, data, data_len);
-}
-
-bool storage_get_otp_data(const char* name, uint8_t* data, const size_t data_len, size_t* written)
-{
-    return read_blob(OTP_NAMESPACE, name, data, data_len, written);
-}
-
-bool storage_set_otp_hotp_counter(const char* name, const uint64_t counter)
-{
-    return store_blob(HOTP_COUNTERS_NAMESPACE, name, (uint8_t*)&counter, sizeof(counter));
-}
-
-uint64_t storage_get_otp_hotp_counter(const char* name)
-{
-    uint64_t counter = 0;
-    return read_blob_fixed(HOTP_COUNTERS_NAMESPACE, name, (uint8_t*)&counter, sizeof(counter)) ? counter : 0;
-}
-
-size_t storage_get_otp_count(void) { return get_entry_count(OTP_NAMESPACE, NVS_TYPE_BLOB); }
-
-bool storage_otp_exists(const char* name) { return key_name_exists(name, OTP_NAMESPACE, NVS_TYPE_BLOB); }
-
-bool storage_get_all_otp_names(char names[][NVS_KEY_NAME_MAX_SIZE], const size_t num_names, size_t* num_written)
-{
-    return get_all_key_names(OTP_NAMESPACE, NVS_TYPE_BLOB, names, num_names, num_written);
-}
-
-bool storage_erase_otp(const char* name)
-{
-    // Erase any hotp counter, then erase the uri record
-    erase_key(HOTP_COUNTERS_NAMESPACE, name);
-    return erase_key(OTP_NAMESPACE, name);
-}
 #endif // AMALGAMATED_BUILD

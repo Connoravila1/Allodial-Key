@@ -30,17 +30,6 @@
         color:gray;
         font-size:32px;
       }
-      #camera-select {
-        position: absolute;
-        top: 550px;
-        left: 450px;
-        transform: scale(3);
-      }
-      #camera-header{
-        position: absolute;
-        top: 500px;
-        left: 50px;
-      }
       .scaled-down-image {
         width: 1800px;
         height: 750px;
@@ -53,8 +42,6 @@
   <body>
     <div id="image-container">
     <img src="jade.png" class="scaled-down-image">
-    <select id="camera-select" name="camera-select"></select>
-    <h1 id="camera-header" style="color:black;font-size:40px;">Camera</h1>
     <canvas id="btnleft" width="40" height="40"></canvas>
     <canvas id="btnmiddle" width="20" height="40"></canvas>
     <canvas id="btnright" width="40" height="40"></canvas>
@@ -65,7 +52,6 @@
 (function() {
 
 
-      window.localStream = null;
       function sc(ws, code) {
           var a = new ArrayBuffer(1);
           var v = new Uint8Array(a);
@@ -107,8 +93,6 @@
                 sc(ws, 4);
               }
           }
-          const header = document.getElementById("camera-header");
-          header.style.visibility = "visible";
           sc(ws, 0);
       }
       var canvas = document.getElementById('display');
@@ -170,46 +154,7 @@
           // FIXME: reconnect or reload page?
       });
 
-      var video_canvas = document.createElement('canvas');
-      video_canvas.width = 320;
-      video_canvas.height = 240;
-
-      var video_ctx = video_canvas.getContext('2d', {willReadFrequently: true});
-      video_ctx.filter = 'grayscale(100%)';
-
-      // FIXME: try [again] to do the rotation in Jade rather than in JS
-      video_ctx.translate(160, 120);
-      video_ctx.rotate(270 * Math.PI / 180);
-
-      var video = null;
-      var a = new ArrayBuffer(1 + 320 * 240);
-      var v = new Uint8Array(a);
-      function update_video() {
-         // FIXME: try [again] to do the rotation in Jade rather than in JS
-         // video_ctx.drawImage(video, 0, 0);
-         video_ctx.drawImage(video, -120, -160);
-
-         var imgData = video_ctx.getImageData(0, 0, video_canvas.width, video_canvas.height);
-         v[0] = 12;
-         /* only send 1 byte per pixel / grayscale */
-         for (var i = 0, counter = 1; i < imgData.data.length; i += 4) {
-             v[counter] = (imgData.data[i] + imgData.data[i + 1] + imgData.data[i + 2]) / 3; // intentionally skip alpha
-             ++counter;
-         }
-         /* send off in chuncks of 16k including first "command" byte */
-         var chunkSize = 16383;
-         var offset = 1
-         while (offset < v.length) {
-             const end = Math.min(offset + chunkSize, v.length);
-             var chunk = new Uint8Array(end - offset + 1);
-             chunk[0] = 12;
-             chunk.set(new Uint8Array(v.buffer, offset, end - offset), 1);
-             ws.send(chunk.buffer);
-             offset = end;
-         }
-      }
-
-      var video_frame_byte_counter = 0;
+      var frame_byte_counter = 0;
       /* FIXME: check if we can create an image data that accept less than 32 bit values? */
       var imageData = ctx.createImageData(DISPLAY_WIDTH, DISPLAY_HEIGHT);
       ws.addEventListener('message', (e) => {
@@ -231,64 +176,19 @@
                           const r8 = (r5 << 3) | (r5 >> 2);
                           const g8 = (g6 << 2) | (g6 >> 4);
                           const b8 = (b5 << 3) | (b5 >> 2);
-                          imageData.data[video_frame_byte_counter + k * 4] = r8;
-                          imageData.data[video_frame_byte_counter + k * 4 + 1] = g8;
-                          imageData.data[video_frame_byte_counter + k * 4 + 2] = b8;
-                          imageData.data[video_frame_byte_counter + k * 4 + 3] = 255;
+                          imageData.data[frame_byte_counter + k * 4] = r8;
+                          imageData.data[frame_byte_counter + k * 4 + 1] = g8;
+                          imageData.data[frame_byte_counter + k * 4 + 2] = b8;
+                          imageData.data[frame_byte_counter + k * 4 + 3] = 255;
                       }
-                      video_frame_byte_counter += dataview.length * 2;
+                      frame_byte_counter += dataview.length * 2;
 
                       /* if we processed a full display worth of pixels */
-                      if (video_frame_byte_counter == DISPLAY_WIDTH * DISPLAY_HEIGHT * 4) {
+                      if (frame_byte_counter == DISPLAY_WIDTH * DISPLAY_HEIGHT * 4) {
                           ctx.putImageData(imageData, 0, 0);
-                          video_frame_byte_counter = 0;
-                      } else if (video_frame_byte_counter > DISPLAY_WIDTH * DISPLAY_HEIGHT * 4) {
-                          video_frame_byte_counter = 0;
-                      }
-                      break;
-                  case 1:
-                      /* get video frame event */
-                      if (window.localStream) {
-                          /* camera is already open*/
-                          update_video();
-                          break;
-                      }
-
-                      /* camera needs to be started */
-
-                      let cameraselect = document.querySelector('#camera-select');
-                      let constraints = {
-                          video: { deviceId: cameraselect.value ? { exact: cameraselect.value } : undefined,
-                                   width: 240,
-                                   height: 320,
-                                 }
-                      };
-                      navigator.mediaDevices.getUserMedia(constraints)
-                      .then(function(stream) {
-                          video = document.createElement('video');
-                          video.setAttribute("id", "video");
-                          video.srcObject = stream;
-                          video.onloadedmetadata = function(e) {
-                              if (!window.localStream) {
-                                  video.play();
-                                  window.localStream = stream;
-                              }
-                              update_video();
-                          };
-                      })
-                      .catch(function(err) {
-                          console.log("An error occurred: " + err);
-                      });
-                      break;
-                  case 2:
-                      /* stop get video frame event */
-                      if (window.localStream) {
-                          var tracks = window.localStream.getTracks();
-                          tracks.forEach(function(track) {
-                              track.stop();
-                          });
-                          window.localStream = null;
-                          video = null;
+                          frame_byte_counter = 0;
+                      } else if (frame_byte_counter > DISPLAY_WIDTH * DISPLAY_HEIGHT * 4) {
+                          frame_byte_counter = 0;
                       }
                       break;
                   default:
@@ -298,28 +198,6 @@
               console.log("Unrecognized messge from Jade");
           }
       });
-      navigator.mediaDevices.enumerateDevices().then(devices => {
-        let cameraOptions = devices.filter(device => device.kind === 'videoinput');
-        let select = document.querySelector('#camera-select');
-        select.addEventListener("change", function() {
-          localStorage.setItem("selectedCamera", this.value);
-        });
-
-
-        cameraOptions.forEach(camera => {
-          let option = document.createElement('option');
-          option.text = camera.label;
-          option.value = camera.deviceId;
-          select.appendChild(option);
-        });
-
-        let selectedCamera = localStorage.getItem("selectedCamera");
-        if (selectedCamera) {
-            select.value = selectedCamera;
-        }
-
-      });
-
 })();
     </script>
   </body>

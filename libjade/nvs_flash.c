@@ -8,7 +8,7 @@
 #include <wally_map.h>
 
 // HW: NVS storage
-static struct wally_map nvs_storage[5]; // Map of field name to contents
+static struct wally_map nvs_storage[1]; // Map of field name to contents
 
 // Binary NVS format: magic header (8 bytes) followed by entries.
 // Each entry:
@@ -21,18 +21,6 @@ static struct wally_map* get_nvs_ns(const char* ns)
 {
     if (!strcmp(ns, DEFAULT_NAMESPACE)) {
         return &nvs_storage[0];
-    }
-    if (!strcmp(ns, MULTISIG_NAMESPACE)) {
-        return &nvs_storage[1];
-    }
-    if (!strcmp(ns, DESCRIPTOR_NAMESPACE)) {
-        return &nvs_storage[2];
-    }
-    if (!strcmp(ns, OTP_NAMESPACE)) {
-        return &nvs_storage[3];
-    }
-    if (!strcmp(ns, HOTP_COUNTERS_NAMESPACE)) {
-        return &nvs_storage[4];
     }
     return NULL;
 }
@@ -96,10 +84,6 @@ esp_err_t libjade_save_nvs(uint8_t** output, size_t* output_len)
 {
     const char* const ns_names[] = {
         DEFAULT_NAMESPACE,
-        MULTISIG_NAMESPACE,
-        DESCRIPTOR_NAMESPACE,
-        OTP_NAMESPACE,
-        HOTP_COUNTERS_NAMESPACE,
     };
     JADE_INIT_OUT_PPTR(output);
     JADE_INIT_OUT_SIZE(output_len);

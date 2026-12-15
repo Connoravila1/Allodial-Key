@@ -4,7 +4,6 @@
 #include "../jade_wally_verify.h"
 #include "../keychain.h"
 #include "../process.h"
-#include "../qrmode.h"
 #include "../storage.h"
 #include "../ui.h"
 #include "../utils/cbor_rpc.h"
@@ -161,7 +160,7 @@ int update_pinserver(const CborValue* const params, const char** errmsg)
         }
     } else if (reset_details) {
         const char* message[] = { "Reset Oracle details?" };
-        if (!await_yesno_activity("Reset Oracle", message, 1, false, NULL)) {
+        if (!await_yesno_activity("Reset Oracle", message, 1, false)) {
             JADE_LOGW("User declined to confirm resetting pinserver details");
             *errmsg = "User declined to confirm resetting Oracle details";
             retval = CBOR_RPC_USER_CANCELLED;
@@ -204,7 +203,7 @@ int update_pinserver(const CborValue* const params, const char** errmsg)
         }
     } else if (reset_certificate) {
         const char* question[] = { "Reset Oracle", "certificate?" };
-        if (!await_yesno_activity("Certificate", question, 2, false, NULL)) {
+        if (!await_yesno_activity("Certificate", question, 2, false)) {
             JADE_LOGW("User declined to confirm resetting pinserver certificate");
             *errmsg = "User declined to confirm resetting Oracle certificate";
             retval = CBOR_RPC_USER_CANCELLED;

@@ -3,7 +3,6 @@
 #include "jade_assert.h"
 #include "process.h"
 #include "utils/cbor_rpc.h"
-#include "wifi.h"
 #include <esp_log.h>
 #include <stdio.h>
 #include <string.h>
@@ -58,21 +57,6 @@ int serial_logger(const char* message, va_list fmt)
 
     return written;
 }
-
-#ifdef CONFIG_LOG_WIFI
-// Writes logging messages to the wifi socket server
-int wifi_socket_server_logger(const char* message, va_list fmt)
-{
-    char buff[BUFFER_SIZE];
-    const int written = write_log_line(buff, sizeof(buff), message, fmt);
-
-    if (written > 0) {
-        socket_server_send(buff, written);
-    }
-
-    return written;
-}
-#endif
 
 #ifdef CONFIG_BOARD_TYPE_QEMU
 // TODO: I would have thought that this would be the default if

@@ -274,10 +274,6 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t func, const char* name, uint32
     if (stack_size < 1024 * 256) {
         stack_size = 1024 * 256;
     }
-    if (strcmp(name, "jade_camera") == 0) {
-        // give the camera thread more stack
-        stack_size *= 2;
-    }
     if (pthread_attr_setstacksize(&attr, stack_size) != 0) {
         JADE_LOGE("pthread_attr_setstacksize failed for task %s", name);
         result = pdFALSE;

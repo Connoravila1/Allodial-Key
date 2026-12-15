@@ -50,21 +50,18 @@ menu "Blockstream Jade"
         config BOARD_TYPE_JADE
             bool "Blockstream Jade v1 (wheel)"
             select HAS_AXP
-            select HAS_CAMERA
             select HAS_BATTERY
             select BOARD_TYPE_JADE_ANY
             select BOARD_TYPE_JADE_V1_ANY
         config BOARD_TYPE_JADE_V1_1
             bool "Blockstream Jade v1.1 (rocker)"
             select HAS_AXP
-            select HAS_CAMERA
             select HAS_BATTERY
             select BOARD_TYPE_JADE_ANY
             select BOARD_TYPE_JADE_V1_ANY
         config BOARD_TYPE_JADE_V2
             bool "Blockstream Jade v2 (esp32s3)"
             select HAS_AXP
-            select HAS_CAMERA
             select HAS_BATTERY
             select BOARD_TYPE_JADE_ANY
             select BOARD_TYPE_JADE_V2_ANY
@@ -88,7 +85,6 @@ menu "Blockstream Jade"
         config BOARD_TYPE_M5_CORES3
             bool "M5Stack Core S3"
             select HAS_AXP
-            select HAS_CAMERA
             select HAS_BATTERY
         config BOARD_TYPE_M5_STICKC_PLUS
             bool "M5StickC Plus"
@@ -105,7 +101,6 @@ menu "Blockstream Jade"
             select HAS_BATTERY
         config BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
             bool "TTGO T-DISPLAYS3PROCAMERA"
-            select HAS_CAMERA
             select HAS_BATTERY
         config BOARD_TYPE_TTGO_TWATCHS3
             bool "TTGO T-WATCH S3"
@@ -113,12 +108,10 @@ menu "Blockstream Jade"
             select HAS_BATTERY
         config BOARD_TYPE_WS_TOUCH_LCD2
             bool "Waveshare Touch LCD 2 (esp32s3)"
-            select HAS_CAMERA
             select HAS_BATTERY
             select DISPLAY_TOUCHSCREEN
         config BOARD_TYPE_WS_TOUCH_LCD35
             bool "Waveshare Touch LCD 3.5 (esp32s3)"
-            select HAS_CAMERA
             select HAS_BATTERY
             select DISPLAY_TOUCHSCREEN
         config BOARD_TYPE_QEMU
@@ -198,13 +191,6 @@ menu "Blockstream Jade"
             BOARD_TYPE_WS_TOUCH_LCD35
         help
             Invert the colors in the dipslay. Some devices may have inverted colors depending on revision
-
-    config RETURN_CAMERA_IMAGES
-        bool "Enable return camera images, larger outbound message buffer"
-        depends on DEBUG_MODE && HAS_CAMERA
-        default n
-        help
-            Enables call to return camera images - allocates larger outbound message buffer
 
     config HAS_AXP
         bool "Use the AXP192 power controller"
@@ -357,175 +343,12 @@ menu "Blockstream Jade"
             Enables battery functionality
             default y if BOARD_TYPE_JADE_V1_ANY || BOARD_TYPE_JADE_V2 || BOARD_TYPE_M5_FIRE || BOARD_TYPE_M5_BLACK_GRAY || BOARD_TYPE_M5_CORE2 || BOARD_TYPE_M5_CORES3 || BOARD_TYPE_M5_STICKC_PLUS || BOARD_TYPE_M5_STICKC_PLUS_2
 
-    config HAS_CAMERA
-        bool "Enable Camera Functions"
+    config QEMU_WEBDISPLAY
+        bool "Show the qemu display in a web browser over a websocket"
+        depends on ETH_USE_OPENETH && HTTPD_WS_SUPPORT
+        default y if ETH_USE_OPENETH && HTTPD_WS_SUPPORT
         help
-            Enables camera functionality
-            default y if BOARD_TYPE_JADE_V1_ANY || BOARD_TYPE_JADE_V2 || (ETH_USE_OPENETH && HTTPD_WS_SUPPORT) || BOARD_TYPE_M5_CORES3 || BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA || BOARD_TYPE_WS_TOUCH_LCD2
-
-    menu "Camera Orientation"
-        visible if HAS_CAMERA && BOARD_TYPE_CUSTOM
-
-        config CAMERA_ROTATE_90
-            bool "Rotate Camera Image by 90 degrees"
-            default n if BOARD_TYPE_M5_CORES3 || BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA || BOARD_TYPE_WS_TOUCH_LCD2 || BOARD_TYPE_JADE_V1_1 || BOARD_TYPE_JADE_V2 || BOARD_TYPE_JADE_V2C
-            default y
-
-        config CAMERA_ROTATE_180
-            bool "Rotate Camera Image by 180 degrees"
-            default y if BOARD_TYPE_M5_CORES3 || BOARD_TYPE_WS_TOUCH_LCD2 || BOARD_TYPE_JADE
-            default n
-
-        config CAMERA_ROTATE_270
-            bool "Rotate Camera Image by 270 degrees"
-            default y if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA || BOARD_TYPE_JADE_V1_1 || BOARD_TYPE_JADE_V2
-            default n
-
-        config CAMERA_FRONT_FACING
-            bool "Front-facing camera"
-            default y if BOARD_TYPE_M5_CORES3
-            default n
-
-    endmenu
-
-    menu "Camera Pin Mapping"
-        visible if HAS_CAMERA && (BOARD_TYPE_CUSTOM || BOARD_TYPE_M5_CORES3)
-
-        config CAMERA_D0
-            int "Camera pin D0"
-            default 13 if BOARD_TYPE_JADE_V2
-            default 39 if BOARD_TYPE_M5_CORES3
-            default 45 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA || BOARD_TYPE_WS_TOUCH_LCD35
-            default 12 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 32
-        config CAMERA_D1
-            int "Camera pin D1"
-            default 15 if BOARD_TYPE_JADE_V2
-            default 40 if BOARD_TYPE_M5_CORES3
-            default 41 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 13 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 47 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 35
-        config CAMERA_D2
-            int "Camera pin D2"
-            default 16 if BOARD_TYPE_JADE_V2
-            default 41 if BOARD_TYPE_M5_CORES3
-            default 40 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 15 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 48 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 34
-        config CAMERA_D3
-            int "Camera pin D3"
-            default 14 if BOARD_TYPE_JADE_V2
-            default 42 if BOARD_TYPE_M5_CORES3 || BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 11 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 46 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 5
-        config CAMERA_D4
-            int "Camera pin D4"
-            default 39 if BOARD_TYPE_JADE
-            default 15 if BOARD_TYPE_JADE_V1_1 || BOARD_TYPE_M5_CORES3
-            default 12 if BOARD_TYPE_JADE_V2
-            default 1 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 14 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 42 if BOARD_TYPE_WS_TOUCH_LCD35
-            default -1
-        config CAMERA_D5
-            int "Camera pin D5"
-            default 10 if BOARD_TYPE_JADE_V2
-            default 16 if BOARD_TYPE_M5_CORES3
-            default 3 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 10 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 40 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 18
-        config CAMERA_D6
-            int "Camera pin D6"
-            default 9 if BOARD_TYPE_JADE_V2
-            default 48 if BOARD_TYPE_M5_CORES3
-            default 10 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 7 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 39 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 36
-        config CAMERA_D7
-            int "Camera pin D7"
-            default 6 if BOARD_TYPE_JADE_V2
-            default 47 if BOARD_TYPE_M5_CORES3
-            default 4 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 2 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 21 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 19
-
-        config CAMERA_XCLK
-            int "Camera XCLK"
-            default 8 if BOARD_TYPE_JADE_V2 || BOARD_TYPE_WS_TOUCH_LCD2
-            default -1 if BOARD_TYPE_M5_CORES3
-            default 11 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 38 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 27
-        config CAMERA_XCLK_FREQ
-            int "Camera XCLK frequency"
-            default "16000000" if BOARD_TYPE_JADE_V2 || BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA || BOARD_TYPE_M5_CORES3 || BOARD_TYPE_WS_TOUCH_LCD35
-            default "20000000"
-
-        config CAMERA_PCLK
-            int "Camera PCLK"
-            default 0 if BOARD_TYPE_JADE
-            default 21 if BOARD_TYPE_JADE_V1_1
-            default 11 if BOARD_TYPE_JADE_V2
-            default 45 if BOARD_TYPE_M5_CORES3
-            default 2 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 9 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 41 if BOARD_TYPE_WS_TOUCH_LCD35
-            default -1
-
-        config CAMERA_VSYNC
-            int "Camera VSYNC"
-            default 4 if BOARD_TYPE_JADE_V2
-            default 46 if BOARD_TYPE_M5_CORES3
-            default 7 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 6 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 17 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 22
-
-        config CAMERA_HREF
-            int "Camera HREF"
-            default 7 if BOARD_TYPE_JADE_V2
-            default 38 if BOARD_TYPE_M5_CORES3
-            default 15 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 4 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 18 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 26
-
-        config CAMERA_SDA
-            int "Camera SDA"
-            default 1 if BOARD_TYPE_JADE_V2
-            default 12 if BOARD_TYPE_M5_CORES3
-            default 5 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 21 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 8 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 25
-        config CAMERA_SCL
-            int "Camera SCL"
-            default 2 if BOARD_TYPE_JADE_V2
-            default 11 if BOARD_TYPE_M5_CORES3
-            default 6 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 16 if BOARD_TYPE_WS_TOUCH_LCD2
-            default 7 if BOARD_TYPE_WS_TOUCH_LCD35
-            default 23
-
-        config CAMERA_RESET
-            int "Camera RESET"
-            default 3 if BOARD_TYPE_JADE_V2
-            default -1
-
-        config CAMERA_PWDN
-            int "Camera PWDN"
-            default 5 if BOARD_TYPE_JADE_V2
-            default 46 if BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA
-            default 17 if BOARD_TYPE_WS_TOUCH_LCD2
-            default -1
-
-    endmenu
+            Serve the display (and accept input events) over a websocket on port 30122, for use with qemu.
 
     menu "Display Driver"
         visible if BOARD_TYPE_CUSTOM
@@ -750,48 +573,5 @@ menu "Blockstream Jade"
 
     config LOG_CBOR
         bool "Enable logging messages CBOR encoded over serial"
-
-    config LOG_WIFI
-        bool "Enable logging messages over Wi-Fi using a socket server"
-        default n
-        help
-            Enable logging messages over Wi-Fi using a socket server.
-
-    config LOG_WIFI_EXTRA
-        bool "Add extra wifi logger profiling commands"
-        default n
-        select FREERTOS_USE_TRACE_FACILITY
-        select FREERTOS_USE_STATS_FORMATTING_FUNCTIONS
-        select FREERTOS_GENERATE_RUN_TIME_STATS
-
-    config WIFI_SSID
-        string "Wi-Fi SSID"
-        default ""
-        help
-            SSID of the Wi-Fi network to connect to for logging.
-
-    config WIFI_PASSWORD
-        string "Wi-Fi Password"
-        default ""
-        help
-            Password of the Wi-Fi network to connect to for logging.
-
-    config WIFI_GATEWAY
-        string "Wi-Fi Gateway"
-        default "192.168.1.1"
-        help
-            Gateway IP of the Wi-Fi network.
-
-    config WIFI_LOGGER_IP
-        string "Wi-Fi Logger IP Address"
-        default "192.168.1.100"
-        help
-            IP address to expose Wi-Fi logging on.
-
-    config WIFI_LOGGER_PORT
-        int "Wi-Fi Logger Port"
-        default 8888
-        help
-            Port to expose Wi-Fi logging on.
 
 endmenu

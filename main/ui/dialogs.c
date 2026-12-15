@@ -3,8 +3,6 @@
 #include "../jade_assert.h"
 #include "../ui.h"
 
-void await_qr_help_activity(const char* url);
-
 // relative
 #define TITLE_BAR_HEIGHT_PCNT 20
 #define FOOTER_BUTTONS_HEIGHT_PCNT 25
@@ -402,18 +400,13 @@ gui_activity_t* make_show_message_activity(const char* message[], const size_t m
 }
 
 // Activity to show a single value
-gui_activity_t* make_show_single_value_activity(const char* name, const char* value, const bool show_helpbtn)
+gui_activity_t* make_show_single_value_activity(const char* name, const char* value)
 {
     JADE_ASSERT(name);
     JADE_ASSERT(value);
 
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_BACK },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    if (show_helpbtn) {
-        hdrbtns[1].txt = "?";
-        hdrbtns[1].ev_id = BTN_HELP;
-    }
 
     gui_activity_t* const act = gui_make_activity();
     gui_view_node_t* const parent = add_title_bar(act, name, hdrbtns, 2, NULL);
@@ -443,11 +436,10 @@ gui_activity_t* display_processing_message_activity()
 
 // Show passed dialog and handle events until a 'yes' or 'no', which is translated into a boolean return
 // Destroys the passed activity before returning.
-// NOTE: only expect BTN_YES, BTN_NO and BTN_HELP events.
-static bool await_yesno_activity_loop(gui_activity_t* const act, const char* help_url)
+// NOTE: only expect BTN_YES and BTN_NO events.
+static bool await_yesno_activity_loop(gui_activity_t* const act)
 {
     JADE_ASSERT(act);
-    // help_url is optional (but should be present if a BTN_HELP btn is present)
 
     gui_activity_t* const prev_act = gui_current_activity(); // Save current activity
 
@@ -462,10 +454,6 @@ static bool await_yesno_activity_loop(gui_activity_t* const act, const char* hel
 
         case BTN_NO:
             return false;
-
-        case BTN_HELP:
-            await_qr_help_activity(help_url);
-            break;
 
         case BTN_EVENT_TIMEOUT:
             break;
@@ -485,7 +473,7 @@ static void await_message_activity(const char* message[], const size_t message_s
 
     gui_activity_t* const act = make_show_message_activity(message, message_size, NULL, NULL, 0, &ftrbtn, 1);
 
-    const bool rslt = await_yesno_activity_loop(act, NULL);
+    const bool rslt = await_yesno_activity_loop(act);
     JADE_ASSERT(rslt);
 }
 
@@ -529,17 +517,13 @@ void await_error_3(const char* msg1, const char* msg2, const char* msg3)
 // Generic activity that displays a message and Yes/No buttons, and waits
 // for button press.  Function returns true if 'Yes' was pressed.
 static bool await_yesno_activity_impl(const char* title, const char* message[], const size_t message_size,
-    const char* yes, const char* no, const bool default_selection, const char* help_url, const bool is_critical)
+    const char* yes, const char* no, const bool default_selection, const bool is_critical)
 {
     // title is optional
     JADE_ASSERT(message);
     JADE_ASSERT(message_size);
     JADE_ASSERT(yes);
     JADE_ASSERT(no);
-    // help_url is optional - '?' button shown if passed
-
-    btn_data_t hdrbtns[] = { { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE },
-        { .txt = "?", .font = GUI_TITLE_FONT, .ev_id = BTN_HELP } };
 
     btn_data_t ftrbtns[] = { { .txt = no, .font = GUI_DEFAULT_FONT, .ev_id = BTN_NO, .borders = GUI_BORDER_TOPRIGHT },
         { .txt = yes, .font = GUI_DEFAULT_FONT, .ev_id = BTN_YES, .borders = GUI_BORDER_TOPLEFT } };
@@ -547,65 +531,56 @@ static bool await_yesno_activity_impl(const char* title, const char* message[], 
     ftrbtns[1].is_critical = is_critical;
 #endif
 
-    gui_activity_t* const act
-        = make_show_message_activity(message, message_size, title, hdrbtns, help_url ? 2 : 0, ftrbtns, 2);
+    gui_activity_t* const act = make_show_message_activity(message, message_size, title, NULL, 0, ftrbtns, 2);
     gui_set_activity_initial_selection(ftrbtns[default_selection ? 1 : 0].btn);
 
-    return await_yesno_activity_loop(act, help_url);
+    return await_yesno_activity_loop(act);
 }
 
 // Generic Yes/No activity
 bool await_yesno_activity(const char* title, const char* message[], const size_t message_size,
-    const bool default_selection, const char* help_url)
+    const bool default_selection)
 {
     const bool is_critical = false;
     return await_yesno_activity_impl(
-        title, message, message_size, "Yes", "No", default_selection, help_url, is_critical);
+        title, message, message_size, "Yes", "No", default_selection, is_critical);
 }
 
 // As above, but the 'Yes' button is marked critical - for destructive/irreversible actions
 bool await_yesno_activity_critical(const char* title, const char* message[], const size_t message_size,
-    const bool default_selection, const char* help_url)
+    const bool default_selection)
 {
     const bool is_critical = true;
     return await_yesno_activity_impl(
-        title, message, message_size, "Yes", "No", default_selection, help_url, is_critical);
+        title, message, message_size, "Yes", "No", default_selection, is_critical);
 }
 
 // Variant of the Yes/No activity that is instead Skip/Yes
 bool await_skipyes_activity(const char* title, const char* message[], const size_t message_size,
-    const bool default_selection, const char* help_url)
+    const bool default_selection)
 {
     const bool is_critical = false;
     return await_yesno_activity_impl(
-        title, message, message_size, "Yes", "Skip", default_selection, help_url, is_critical);
+        title, message, message_size, "Yes", "Skip", default_selection, is_critical);
 }
 
 // Variant of the Yes/No activity that is instead Continue/Back (latter in title bar)
 bool await_continueback_activity(const char* title, const char* message[], const size_t message_size,
-    const bool default_selection, const char* help_url)
+    const bool default_selection)
 {
     // title is optional
     JADE_ASSERT(message);
     JADE_ASSERT(message_size);
-    // help_url is optional - '?' button shown if passed
 
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_NO },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
-
-    // Optionally add help btn
-    if (help_url) {
-        hdrbtns[1].txt = "?";
-        hdrbtns[1].font = GUI_TITLE_FONT;
-        hdrbtns[1].ev_id = BTN_HELP;
-    }
 
     btn_data_t ftrbtn = { .txt = "Continue", .font = GUI_DEFAULT_FONT, .ev_id = BTN_YES, .borders = GUI_BORDER_TOP };
 
     gui_activity_t* const act = make_show_message_activity(message, message_size, title, hdrbtns, 2, &ftrbtn, 1);
     gui_set_activity_initial_selection((default_selection ? ftrbtn : hdrbtns[0]).btn);
 
-    return await_yesno_activity_loop(act, help_url);
+    return await_yesno_activity_loop(act);
 }
 
 // Updatable label with left/right arrows

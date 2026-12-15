@@ -13,7 +13,6 @@ static gui_activity_t* make_pinserver_details_activities(const char* urlA, const
     JADE_INIT_OUT_PPTR(acturl2);
     JADE_INIT_OUT_PPTR(actpubkey);
 
-    const bool show_help_btn = false;
     const char* const title = initial_confirmation ? "Confirm Oracle" : "Oracle Details";
 
     // First row, URL
@@ -30,7 +29,7 @@ static gui_activity_t* make_pinserver_details_activities(const char* urlA, const
     gui_set_padding(urlnode, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 4);
     gui_set_parent(urlnode, urlsplit);
 
-    *acturl1 = make_show_single_value_activity("URL", urlA, show_help_btn);
+    *acturl1 = make_show_single_value_activity("URL", urlA);
 
     // Second row, second url
     gui_view_node_t* url2split;
@@ -46,7 +45,7 @@ static gui_activity_t* make_pinserver_details_activities(const char* urlA, const
     gui_set_padding(url2node, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 4);
     gui_set_parent(url2node, url2split);
 
-    *acturl2 = make_show_single_value_activity("2nd URL", urlB, show_help_btn);
+    *acturl2 = make_show_single_value_activity("2nd URL", urlB);
 
     // Third row, pubkey
     gui_view_node_t* pubkeysplit;
@@ -62,7 +61,7 @@ static gui_activity_t* make_pinserver_details_activities(const char* urlA, const
     gui_set_align(pubkeynode, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
     gui_set_parent(pubkeynode, pubkeysplit);
 
-    *actpubkey = make_show_single_value_activity("Oracle Pubkey", pubkey_hex, show_help_btn);
+    *actpubkey = make_show_single_value_activity("Oracle Pubkey", pubkey_hex);
 
     // Create buttons/menu
     btn_data_t hdrbtns[]

@@ -4,34 +4,20 @@
 #include <string.h>
 
 #include "jade_wally_verify.h"
-#include "multisig.h"
 #include "random.h"
-#include "rsa.h"
 #include "selfcheck.h"
 #include "storage.h"
 #include "utils/malloc_ext.h"
-#include "utils/shake256.h"
 #include "utils/util.h"
-#include "wallet.h"
 
-#include <mbedtls/pem.h>
-#include <mbedtls/pk.h>
-#include <mbedtls/rsa.h>
-#include <sodium/crypto_verify_64.h>
 #include <sodium/utils.h>
 
 #include <wally_bip32.h>
-#include <wally_bip85.h>
-
-int register_multisig_file(const char* multisig_file, size_t multisig_file_len, const char** errmsg);
-
-static const char SERVICE_PATH_HEX[] = "00c9678fbd9d9f6a96bd43221d56733b5aba8f528487602b894e72d0f56e380f7d145b65639db7e"
-                                       "e4f528a3fcfb8277b0cbbea00ef64767a531e9a447cacbfbc";
 
 // See macros in keychain.c for calculating encrypted blob lengths below
 // (Payload data is padded to next multiple of 16, and is concatenated between iv and hmac)
-// 16 (iv) + 208 (length of data stored (78 (key) + 64 (ga path) + 64 (blinding key)) padded to next 16x) + 32 (hmac)
-static const size_t FULL_KEY_BLOBLEN = 256;
+// 16 (iv) + 80 (length of data stored (78 (key)) padded to next 16x) + 32 (hmac)
+static const size_t FULL_KEY_BLOBLEN = 128;
 // 16 (iv) + 32 (12-word entropy (16) padded to next 16x) + 32 (hmac)
 static const size_t MNEMONIC_12_ENTROPY_BLOBLEN = 80;
 // 16 (iv) + 48 (24-word entropy (32) padded to next 16x) + 32 (hmac)
@@ -44,12 +30,6 @@ static bool all_fields_same(const keychain_t* keydata1, const keychain_t* keydat
     JADE_ASSERT(keydata2);
 
     if (sodium_memcmp(&keydata1->xpriv, &keydata2->xpriv, sizeof(keydata1->xpriv))) {
-        return false;
-    }
-    if (sodium_memcmp(keydata1->gaservice_path, keydata2->gaservice_path, sizeof(keydata1->gaservice_path))) {
-        return false;
-    }
-    if (crypto_verify_64(keydata1->master_unblinding_key, keydata2->master_unblinding_key)) {
         return false;
     }
 
@@ -78,12 +58,6 @@ static bool any_fields_same(const keychain_t* keydata1, const keychain_t* keydat
     if (!sodium_memcmp(&keydata1->xpriv, &keydata2->xpriv, sizeof(keydata1->xpriv))) {
         return true;
     }
-    if (!sodium_memcmp(keydata1->gaservice_path, keydata2->gaservice_path, sizeof(keydata1->gaservice_path))) {
-        return true;
-    }
-    if (!crypto_verify_64(keydata1->master_unblinding_key, keydata2->master_unblinding_key)) {
-        return true;
-    }
 
     // Skip checking seeds if either is unset/blank
     if (keydata1->seed_len && keydata2->seed_len) {
@@ -94,42 +68,6 @@ static bool any_fields_same(const keychain_t* keydata1, const keychain_t* keydat
     }
 
     return false;
-}
-
-// Restore test mnemonic and check ga service path
-static bool test_simple_restore(void)
-{
-    size_t written = 0;
-    uint8_t expected_gaservice_path[HMAC_SHA512_LEN];
-    const int ret
-        = wally_hex_to_bytes(SERVICE_PATH_HEX, expected_gaservice_path, sizeof(expected_gaservice_path), &written);
-    if (ret != WALLY_OK || written != HMAC_SHA512_LEN) {
-        FAIL();
-    }
-
-    keychain_t keydata = { 0 };
-    if (!keychain_derive_from_mnemonic(TEST_MNEMONIC, NULL, &keydata)) {
-        FAIL();
-    }
-
-    uint8_t serialized[HMAC_SHA512_LEN];
-    if (!wallet_serialize_gaservice_path(serialized, sizeof(serialized), keydata.gaservice_path, GASERVICE_PATH_LEN)) {
-        FAIL();
-    }
-    if (crypto_verify_64(serialized, expected_gaservice_path) != 0) {
-        FAIL();
-    }
-
-    uint32_t deserialised_expected_path[GASERVICE_PATH_LEN];
-    if (!wallet_unserialize_gaservice_path(
-            expected_gaservice_path, sizeof(expected_gaservice_path), deserialised_expected_path, GASERVICE_PATH_LEN)) {
-        FAIL();
-    }
-    if (sodium_memcmp(keydata.gaservice_path, deserialised_expected_path, sizeof(keydata.gaservice_path))) {
-        FAIL();
-    }
-
-    return true;
 }
 
 // Generate new mnemonics/wallets
@@ -375,151 +313,9 @@ static bool test_storage_with_passphrase(jade_process_t* process, const size_t n
     return true;
 }
 
-bool test_multisig_files(jade_process_t* process)
-{
-    JADE_ASSERT(process);
-
-    // Set standard test wallet
-    keychain_t keydata = { 0 };
-    if (!keychain_derive_from_mnemonic(TEST_MNEMONIC, NULL, &keydata)) {
-        FAIL();
-    }
-    keychain_set(&keydata, process->ctx.source, true);
-
-    const char* nameA = "roundtripperA";
-    const char* filedata = "# Passport Multisig setup file (created by Sparrow)\n"
-                           "#\n"
-                           "Name: roundtripperA\n"
-                           "Policy: 2 of 3\n"
-                           "Derivation: m/48'/0'/0'/2'\n"
-                           "Format: P2WSH\n"
-                           "\n"
-                           "E3EBCC79: "
-                           "xpub6EWJLhf2M3XbBH22hCW69RL6gvfeUyLFfhLBtAH7W8ci4DgTCmEmoDEqkYVME5qAx6DtUG82h4JeNPHV33AoD93"
-                           "uGM7MzvuoJNvBmStqhwc\n"
-                           "249192D2: "
-                           "xpub6EbXynW6xjYR3crcztum6KzSWqDJoAJQoovwamwVnLaCSHA6syXKPnJo6U3bVeGdeEaXAeHsQTxhkLam9Dw2Yfo"
-                           "AabtNm44XUWnnUZfHJRq\n"
-                           "67F90FFC: "
-                           "xpub6EHuWWrYd8bp5FS1XAZsMPkmCqLSjpULmygWqAqWRCCjSWQwz6ntq5KnuQnL23No2Jo8qdp48PrL8SVyf14uBry"
-                           "nurgPxonvnX6R5pbit3w\n";
-
-    const char* errmsg = NULL;
-    if (register_multisig_file(filedata, strlen(filedata), &errmsg)) {
-        FAIL();
-    }
-
-    uint8_t registrationA[MULTISIG_BYTES_LEN(0, 3, 12)];
-    size_t reglenA = 0;
-    if (!storage_get_multisig_registration(nameA, registrationA, sizeof(registrationA), &reglenA)) {
-        FAIL();
-    }
-
-    multisig_data_t multisig_data;
-    signer_t signer_details[3];
-    size_t num_signers = 0;
-    if (!multisig_data_from_bytes(registrationA, reglenA, &multisig_data, signer_details, 3, &num_signers)) {
-        FAIL();
-    }
-    if (num_signers != 3) {
-        FAIL();
-    }
-    if (signer_details[0].path_is_string || signer_details[1].path_is_string || signer_details[2].path_is_string) {
-        FAIL();
-    }
-
-    const char* nameB = "roundtripperB";
-    char file_out[MULTISIG_FILE_MAX_LEN(3)];
-    size_t file_len = 0;
-    if (!multisig_create_export_file(
-            nameB, &multisig_data, signer_details, num_signers, file_out, sizeof(file_out), &file_len)) {
-        FAIL();
-    }
-
-    // Can't compare fileA to fileB as format/whitespace/comments etc could be different.
-    // But we can re-register and compare serialised bytes which should be same.
-    if (register_multisig_file(file_out, file_len, &errmsg)) {
-        FAIL();
-    }
-
-    uint8_t registrationB[sizeof(registrationA)];
-    size_t reglenB = 0;
-    if (!storage_get_multisig_registration(nameB, registrationB, sizeof(registrationB), &reglenB)) {
-        FAIL();
-    }
-
-    if (reglenA != reglenB || memcmp(registrationA, registrationB, reglenA)) {
-        FAIL();
-    }
-
-    return true;
-}
-
-typedef struct {
-    size_t index;
-    size_t key_size;
-    const char* expected_hash;
-} rsa_test_params_t;
-
-static bool test_bip85_rsa_key_gen(jade_process_t* process)
-{
-    JADE_ASSERT(process);
-
-    // Set the debug wallet
-    keychain_t keydata = { 0 };
-    if (!keychain_derive_from_mnemonic(TEST_MNEMONIC, NULL, &keydata)) {
-        FAIL();
-    }
-    keychain_set(&keydata, process->ctx.source, true);
-
-    const rsa_test_params_t rsa_tests[] = {
-#if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH) && defined(CONFIG_DEBUG_MODE)
-        { 0, 1024, "9e11d24ae78faeb37afea49abfd7bbe798a1fe2d24e601e9c53364ec325f8818" },
-        { 2, 1024, "4516a6cc9ad3bec438ec39105eaf62942b02f0dc3fd8a8227631374549b8da8b" },
-        { 0, 2048, "6597690e045f8aac15365b1a1f54a2de0557f355a3867c2b26c4650a747a646f" },
-        { 2, 2048, "9de081011a4d41f5a615a6ef0fde801fe8cbe7ab20bca02c1847623c7af56446" },
-        { 0, 3072, "6dec7236f0b93d8a41baae7fd9c3519ffcfa5872f44e73fb113bc79567748f99" },
-        { 2, 3072, "9632771cae8fadf9c7e1ef82c774a8dae050410827663dc124c77597ceb0d499" },
-        { 0, 4096, "03745cefd37483eea96bdbf695bbf3fae31f13cdeaf1358820f069be89fc6871" },
-#endif
-        { 1, 1024, "833fe83dd7dac618cdaea48b197aff21feeb874b5437ca20d2ea2967b5a973c2" },
-        { 1, 2048, "692a57a0de7ec4c76a823652d95e6d2ff60ac08033f50e4b2edec24f9f193c91" },
-        { 1, 3072, "60e223889e71e799a3432f7978e9f4b32198ad2a524fb1fe585e47e1336e6213" }
-    };
-
-    const size_t num_tests = sizeof(rsa_tests) / sizeof(rsa_tests[0]);
-    for (size_t i = 0; i < num_tests; ++i) {
-        // Get bip85 rsa pubkey pem
-        char pem[1024];
-        if (!rsa_get_bip85_pubkey_pem(rsa_tests[i].key_size, rsa_tests[i].index, pem, sizeof(pem))) {
-            FAIL();
-        }
-
-        // Compare the hash to expected
-        unsigned char public_key_hash[SHA256_LEN];
-        char* public_key_hash_hex = NULL;
-        JADE_WALLY_VERIFY(wally_sha256((const uint8_t*)pem, strlen(pem), public_key_hash, sizeof(public_key_hash)));
-        JADE_WALLY_VERIFY(wally_hex_from_bytes(public_key_hash, sizeof(public_key_hash), &public_key_hash_hex));
-
-        if (memcmp(public_key_hash_hex, rsa_tests[i].expected_hash, strlen(public_key_hash_hex)) != 0) {
-            JADE_LOGE("%s\nvs\n%s\n", public_key_hash_hex, rsa_tests[i].expected_hash);
-            wally_free_string(public_key_hash_hex);
-            FAIL();
-        }
-        wally_free_string(public_key_hash_hex);
-    }
-
-    return true;
-}
-
 bool debug_selfcheck(jade_process_t* process)
 {
     JADE_ASSERT(process);
-
-    // Test can restore known mnemonic and service path is computed as expected
-    if (!test_simple_restore()) {
-        FAIL();
-    }
 
     // Check 12- and 24-word mnemonic generation, with and without passphrase
     if (!test_new_wallets(12)) {
@@ -540,16 +336,6 @@ bool debug_selfcheck(jade_process_t* process)
         FAIL();
     }
     if (!test_storage_with_passphrase(process, 24)) {
-        FAIL();
-    }
-
-    // Test multisig file import/export
-    if (!test_multisig_files(process)) {
-        FAIL();
-    }
-
-    // Temporary test - will be replaced by python test when external rsa signing interface is completed
-    if (!test_bip85_rsa_key_gen(process)) {
         FAIL();
     }
 

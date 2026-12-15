@@ -1,7 +1,6 @@
 #ifndef AMALGAMATED_BUILD
 #include "sdkconfig.h"
-#if defined(CONFIG_ETH_USE_OPENETH) && defined(CONFIG_HAS_CAMERA)
-#include "../camera.h"
+#if defined(CONFIG_ETH_USE_OPENETH) && defined(CONFIG_QEMU_WEBDISPLAY)
 #include "../gui.h"
 #include "../jade_assert.h"
 #include "../ui.h"
@@ -13,7 +12,6 @@
 #include <freertos/task.h>
 
 #include "../random.h"
-#include <esp_camera.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_netif.h>
@@ -21,12 +19,11 @@
 #define QEMU_HTTP_PORT 30122
 #define QEMU_MAX_WS_SIZE (1024 * 16)
 #define DISPLAY_SIZE (CONFIG_DISPLAY_WIDTH * CONFIG_DISPLAY_HEIGHT)
-#define CAMERA_IMAGE_SIZE (CAMERA_IMAGE_WIDTH * CAMERA_IMAGE_HEIGHT)
+// Inbound websocket frames are a one byte command (display request or input event)
+#define QEMU_WS_RECV_BUF_SIZE 16
 
 // commands sent
 #define LATEST_DISPLAY 0
-#define WEBCAM_CAPTURE 1
-#define DISABLE_WEBCAM_CAPTURE 2
 
 // commands received
 #define PROVIDE_DISPLAY 0
@@ -34,16 +31,10 @@
 #define MIDDLE_CLICK_WHEEL_TRIGGERED 2
 #define RIGHT_WHEEL_TRIGGERED 3
 #define FRONT_BUTTON_TRIGGERED 4
-#define CAMERA_FRAME_INBOUND 12
 
 static struct async_resp_arg* resp_arg = NULL;
 static uint8_t* ws_pkt_buf = NULL;
-static camera_fb_t* camerafb = NULL;
-static uint8_t* camerabuf = NULL;
-static uint32_t cameracounter = 0;
 static bool requires_flush = true;
-
-static QueueHandle_t cameraqueue = NULL;
 
 static color_t* pixels = NULL;
 static uint8_t* packet_payload = NULL;
@@ -52,61 +43,6 @@ struct async_resp_arg {
     httpd_handle_t hd;
     int fd;
 };
-
-esp_err_t __wrap_esp_camera_init(const camera_config_t* config) { return ESP_OK; }
-
-esp_err_t __wrap_esp_camera_deinit()
-{
-    if (!resp_arg) {
-        return ESP_OK;
-    }
-    const httpd_handle_t hd = resp_arg->hd;
-    const int fd = resp_arg->fd;
-    httpd_ws_frame_t ws_pkt = { 0 };
-    uint8_t payload_value = DISABLE_WEBCAM_CAPTURE;
-    ws_pkt.payload = &payload_value;
-    ws_pkt.len = 1;
-    ws_pkt.type = HTTPD_WS_TYPE_BINARY;
-    httpd_ws_send_frame_async(hd, fd, &ws_pkt);
-    return ESP_OK;
-}
-
-camera_fb_t* __wrap_esp_camera_fb_get()
-{
-    if (!resp_arg) {
-        return NULL;
-    }
-    camera_fb_t* fb = camerafb;
-    fb->format = PIXFORMAT_GRAYSCALE;
-    fb->width = CAMERA_IMAGE_WIDTH;
-    fb->height = CAMERA_IMAGE_HEIGHT;
-    fb->len = CAMERA_IMAGE_SIZE;
-    const httpd_handle_t hd = resp_arg->hd;
-    const int fd = resp_arg->fd;
-    httpd_ws_frame_t ws_pkt = { 0 };
-    uint8_t payload_value = WEBCAM_CAPTURE;
-    ws_pkt.payload = &payload_value;
-    ws_pkt.len = 1;
-    ws_pkt.type = HTTPD_WS_TYPE_BINARY;
-    httpd_ws_send_frame_async(hd, fd, &ws_pkt);
-    const TickType_t time_start = xTaskGetTickCount();
-
-    while (true) {
-        if (xTaskGetTickCount() > time_start + 10000 / portTICK_PERIOD_MS) {
-            /* we couldn't get the image in X seconds */
-            return NULL;
-        }
-        if (xQueueReceive(cameraqueue, &fb->buf, 20 / portTICK_PERIOD_MS) == pdTRUE) {
-            break;
-        }
-    }
-    return fb;
-}
-
-void __wrap_esp_camera_fb_return(camera_fb_t* fb)
-{
-    // reuse struct and buf until the camera is disabled since we only do one frame
-}
 
 void qemu_draw_bitmap(int x, int y, int w, int h, const uint16_t* color_data)
 {
@@ -178,7 +114,6 @@ static void setup_async_send(httpd_req_t* req)
 static esp_err_t ws_handler(httpd_req_t* req)
 {
     if (req->method == HTTP_GET) {
-        cameracounter = 0;
         return ESP_OK;
     }
     setup_async_send(req);
@@ -193,10 +128,13 @@ static esp_err_t ws_handler(httpd_req_t* req)
 
     JADE_ASSERT(ws_pkt_buf);
     JADE_ASSERT(ws_pkt.len > 0);
+    if (ws_pkt.len > QEMU_WS_RECV_BUF_SIZE) {
+        return ESP_FAIL;
+    }
     ws_pkt.payload = ws_pkt_buf;
 
     ret = httpd_ws_recv_frame(req, &ws_pkt, ws_pkt.len);
-    if (ret != ESP_OK || (*ws_pkt_buf != 12 && ws_pkt.len != 1)) {
+    if (ret != ESP_OK || (ws_pkt.len != 1)) {
         return ret;
     }
 
@@ -236,16 +174,6 @@ static esp_err_t ws_handler(httpd_req_t* req)
     case FRONT_BUTTON_TRIGGERED:
         JADE_ASSERT(ws_pkt.len == 1);
         gui_front_click();
-        break;
-    case CAMERA_FRAME_INBOUND:
-        JADE_ASSERT(ws_pkt.len > 1);
-        memcpy(camerabuf + cameracounter, ws_pkt_buf + 1, ws_pkt.len - 1);
-        if (cameracounter + (ws_pkt.len - 1) == CAMERA_IMAGE_SIZE) {
-            xQueueSend(cameraqueue, &camerabuf, portMAX_DELAY);
-            cameracounter = 0;
-        } else {
-            cameracounter += ws_pkt.len - 1;
-        }
         break;
     default:
         JADE_LOGE("Unexpected byte %d received by ws client for request len %d", *ws_pkt_buf, ws_pkt.len);
@@ -294,16 +222,7 @@ bool qemu_start_display_webserver(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.keep_alive_enable = true;
     config.server_port = QEMU_HTTP_PORT;
-    ws_pkt_buf = JADE_MALLOC_PREFER_SPIRAM(CAMERA_IMAGE_SIZE + 1);
-
-    cameraqueue = xQueueCreate(1, sizeof(void*));
-    JADE_ASSERT(cameraqueue);
-
-    JADE_ASSERT(!camerafb);
-    JADE_ASSERT(!camerabuf);
-
-    camerafb = JADE_MALLOC_PREFER_SPIRAM(sizeof(camera_fb_t));
-    camerabuf = JADE_MALLOC_PREFER_SPIRAM(CAMERA_IMAGE_SIZE);
+    ws_pkt_buf = JADE_MALLOC_PREFER_SPIRAM(QEMU_WS_RECV_BUF_SIZE);
 
     if (httpd_start(&server, &config) == ESP_OK) {
         httpd_register_uri_handler(server, &ws);

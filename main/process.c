@@ -1,6 +1,5 @@
 #ifndef AMALGAMATED_BUILD
 #include "process.h"
-#include "ble/ble.h"
 #include "jade_assert.h"
 #include "jade_wally_verify.h"
 #include "power.h"
@@ -21,14 +20,10 @@
 static const char* get_interface_name_impl(const jade_msg_source_t source, const bool for_ui)
 {
     switch (source) {
-    case SOURCE_INTERNAL:
-        return "QR";
     case SOURCE_SERIAL:
         return for_ui ? "USB" : "SERIAL";
     case SOURCE_QEMU_TCP:
         return "QEMU_TCP";
-    case SOURCE_BLE:
-        return "BLE";
 #ifdef CONFIG_LIBJADE
     case SOURCE_LIBJADE:
         return "LIBJADE";
@@ -47,18 +42,11 @@ static RingbufHandle_t shared_in = NULL;
 
 static TaskHandle_t serial_handle = NULL;
 static RingbufHandle_t serial_out = NULL;
-static RingbufHandle_t ble_out = NULL;
 static RingbufHandle_t qemu_tcp_out = NULL;
-static TaskHandle_t internal_handle = NULL;
-static RingbufHandle_t internal_out = NULL;
 #ifdef CONFIG_LIBJADE
 static RingbufHandle_t libjade_out = NULL;
 #endif
 static jade_msg_source_t last_message_source = SOURCE_NONE;
-
-#ifdef CONFIG_BT_ENABLED
-static TaskHandle_t ble_handle;
-#endif
 
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
 static TaskHandle_t qemu_tcp_handle;
@@ -82,58 +70,39 @@ static heap_trace_record_t trace_record[HEAP_TRACING_NUM_RECORDS];
 #endif /* CONFIG_HEAP_TRACING */
 
 // jade_process_get_out_message whitelist
-bool handle_jade_reply_pinserver_request(const uint8_t* msg, const size_t len, void* ctx);
 #ifdef ESP_PLATFORM
 bool write_serial(const uint8_t* msg, const size_t length, void* ignore);
-#endif
-#ifdef CONFIG_BT_ENABLED
-bool write_ble(const uint8_t* msg, const size_t towrite, void* ignore);
 #endif
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
 bool write_qemu_tcp(const uint8_t* msg, const size_t length, void* ignore);
 #endif
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-bool handle_ota_reply(const uint8_t* msg, const size_t len, void* ctx);
-#endif
 
 static bool outbound_writer_is_allowed(const outbound_message_writer_fn_t writer)
 {
-    bool is_allowed = writer == handle_jade_reply_pinserver_request;
+    bool is_allowed = false;
 #ifdef ESP_PLATFORM
     is_allowed |= writer == write_serial;
 #endif
-#ifdef CONFIG_BT_ENABLED
-    is_allowed |= writer == write_ble;
-#endif
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
     is_allowed |= writer == write_qemu_tcp;
-#endif
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_BATTERY)
-    is_allowed |= writer == handle_ota_reply;
 #endif
     return is_allowed;
 }
 
 // Deferred function whitelist
-void jade_wally_free_psbt_wrapper(void* psbt);
 static void jade_wally_free_string_wrapper(void* str) { wally_free_string((char*)str); }
-void jade_wally_free_tx_wrapper(void* tx);
-void ota_free(void* ctx);
-void signing_data_free(void* signing_data);
 
 static bool deferred_is_allowed(const void_fn_t fn)
 {
-    return fn == free || fn == jade_wally_free_psbt_wrapper || fn == jade_wally_free_string_wrapper
-        || fn == jade_wally_free_tx_wrapper || fn == ota_free || fn == signing_data_free;
+    return fn == free || fn == jade_wally_free_string_wrapper;
 }
 
 // jade_process_get_in_message whitelist
 void process_cbor_msg(void* ctx, uint8_t* data, size_t size);
-void handle_in_bin_data(void* ctx, uint8_t* data, size_t rawsize);
 
 static bool inbound_reader_is_allowed(const inbound_message_reader_fn_t reader)
 {
-    return reader == process_cbor_msg || reader == handle_in_bin_data;
+    return reader == process_cbor_msg;
 }
 
 // jade_process_reply_to_message_result_with_id whitelist
@@ -143,19 +112,6 @@ void cbor_result_string_cb(const void* ctx, CborEncoder* container);
 void cbor_result_uint64_cb(const void* ctx, CborEncoder* container);
 void build_version_info_reply(const void* ctx, CborEncoder* container);
 void client_data_request_reply(const void* ctx, CborEncoder* container);
-void reply_bip85_data(const void* ctx, CborEncoder* container);
-void reply_commitments(const void* ctx, CborEncoder* container);
-void reply_nonce_and_pubkey(const void* ctx, CborEncoder* container);
-void reply_ok(const void* ctx, CborEncoder* container);
-void reply_registered_descriptor(const void* ctx, CborEncoder* container);
-void reply_registered_descriptors(const void* ctx, CborEncoder* container);
-void reply_registered_multisig(const void* ctx, CborEncoder* container);
-void reply_registered_multisigs(const void* ctx, CborEncoder* container);
-void reply_signature_and_pubkey(const void* ctx, CborEncoder* container);
-void reply_signatures(const void* ctx, CborEncoder* container);
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_LIBJADE)
-void reply_attestation(const void* ctx, CborEncoder* container);
-#endif
 #ifdef CONFIG_LIBJADE
 void build_display_size_reply(const void* ctx, CborEncoder* container);
 #endif
@@ -164,12 +120,6 @@ static bool reply_fn_is_allowed(const cbor_encoder_fn_t fn)
 {
     return fn == cbor_result_boolean_cb || fn == cbor_result_bytes_cb || fn == cbor_result_string_cb
         || fn == cbor_result_uint64_cb || fn == build_version_info_reply || fn == client_data_request_reply
-        || fn == reply_bip85_data || fn == reply_commitments || fn == reply_nonce_and_pubkey || fn == reply_ok
-        || fn == reply_registered_descriptor || fn == reply_registered_descriptors || fn == reply_registered_multisig
-        || fn == reply_registered_multisigs || fn == reply_signature_and_pubkey || fn == reply_signatures
-#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_LIBJADE)
-        || fn == reply_attestation
-#endif
 #ifdef CONFIG_LIBJADE
         || fn == build_display_size_reply
 #endif
@@ -257,13 +207,12 @@ static void deduce_jade_id(void)
 // Get the Jade's serial number - eg: 'Jade ABCDEF'
 const char* get_jade_id(void) { return jade_id; }
 
-bool jade_process_init(TaskHandle_t** serial_h, TaskHandle_t** ble_h, TaskHandle_t** qemu_tcp_h, TaskHandle_t** gui_h)
+bool jade_process_init(TaskHandle_t** serial_h, TaskHandle_t** qemu_tcp_h, TaskHandle_t** gui_h)
 {
     JADE_INIT_OUT_PPTR(serial_h);
-    JADE_INIT_OUT_PPTR(ble_h);
     JADE_INIT_OUT_PPTR(qemu_tcp_h);
 
-    if (shared_in || serial_out || ble_out || qemu_tcp_out || internal_out) {
+    if (shared_in || serial_out || qemu_tcp_out) {
         return false;
     }
 
@@ -283,7 +232,7 @@ bool jade_process_init(TaskHandle_t** serial_h, TaskHandle_t** ble_h, TaskHandle
     // debug logging on, logging messages accumulate in the buffer before the
     // serial writer task starts running to clear them down.
 
-    // Serial/ble/qemu_tcp task handles
+    // Serial/qemu_tcp task handles
     *serial_h = &serial_handle;
     serial_out = create_ringbuffer(2 * MAX_OUTPUT_MSG_SIZE + 32);
     JADE_ASSERT(serial_out);
@@ -291,17 +240,6 @@ bool jade_process_init(TaskHandle_t** serial_h, TaskHandle_t** ble_h, TaskHandle
     *qemu_tcp_h = &qemu_tcp_handle;
     qemu_tcp_out = create_ringbuffer(2 * MAX_OUTPUT_MSG_SIZE + 32);
     JADE_ASSERT(qemu_tcp_out);
-#endif
-#ifdef CONFIG_BT_ENABLED
-    *ble_h = &ble_handle;
-    ble_out = create_ringbuffer(2 * MAX_OUTPUT_MSG_SIZE + 32);
-    JADE_ASSERT(ble_out);
-#endif
-
-#if defined(CONFIG_HAS_CAMERA) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    internal_handle = xTaskGetCurrentTaskHandle();
-    internal_out = create_ringbuffer(2 * MAX_OUTPUT_MSG_SIZE + 32);
-    JADE_ASSERT(internal_out);
 #endif
 
 #ifdef CONFIG_LIBJADE
@@ -397,15 +335,9 @@ bool jade_process_push_in_message(const uint8_t* data, const size_t size)
 void jade_process_push_out_message(const uint8_t* data, const size_t size, const jade_msg_source_t source)
 {
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
-    JADE_ASSERT(source == SOURCE_QEMU_TCP || source == SOURCE_SERIAL || source == SOURCE_INTERNAL);
-#elif !defined(CONFIG_BT_ENABLED)
-    JADE_ASSERT(source == SOURCE_SERIAL || source == SOURCE_INTERNAL
-#ifdef CONFIG_LIBJADE
-        || source == SOURCE_LIBJADE
-#endif
-    );
+    JADE_ASSERT(source == SOURCE_QEMU_TCP || source == SOURCE_SERIAL);
 #else
-    JADE_ASSERT(source == SOURCE_SERIAL || source == SOURCE_BLE || source == SOURCE_INTERNAL
+    JADE_ASSERT(source == SOURCE_SERIAL
 #ifdef CONFIG_LIBJADE
         || source == SOURCE_LIBJADE
 #endif
@@ -418,16 +350,6 @@ void jade_process_push_out_message(const uint8_t* data, const size_t size, const
         ring = serial_out;
         handle = serial_handle;
         break;
-    case SOURCE_INTERNAL:
-        ring = internal_out;
-        handle = internal_handle;
-        break;
-#ifdef CONFIG_BT_ENABLED
-    case SOURCE_BLE:
-        ring = ble_out;
-        handle = ble_handle;
-        break;
-#endif
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
     case SOURCE_QEMU_TCP:
         ring = qemu_tcp_out;
@@ -519,14 +441,13 @@ void jade_process_get_in_message(void* ctx, inbound_message_reader_fn_t reader, 
         }
 
         // Check connection - if the last used source is disconnected then return with 'no message'.
-        // (NOTE: we can't detect the QR source as 'disconnected' - so only consider this when
-        // the last message was over serial or ble, and now that interface is not connected.
+        // (NOTE: only consider this when the last message was over serial, and now that
+        // interface is not connected.
         // NOTE: this check only really affects 'blocking' calls, as a non-blocking call is going
         // to return 'no message' here in any case.
         if (blocking && last_message_source != SOURCE_NONE) {
             const bool lost_usb_connection = (last_message_source == SOURCE_SERIAL) && !usb_is_powered();
-            const bool lost_ble_connection = (last_message_source == SOURCE_BLE) && !ble_connected();
-            if (lost_usb_connection || lost_ble_connection) {
+            if (lost_usb_connection) {
                 JADE_LOGE("Lost connection, returning from blocking wait without fetching message");
                 last_message_source = SOURCE_NONE;
                 return;
@@ -573,14 +494,6 @@ bool jade_process_get_out_message(outbound_message_writer_fn_t writer, const jad
     case SOURCE_SERIAL:
         ring = serial_out;
         break;
-    case SOURCE_INTERNAL:
-        ring = internal_out;
-        break;
-#ifdef CONFIG_BT_ENABLED
-    case SOURCE_BLE:
-        ring = ble_out;
-        break;
-#endif
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
     case SOURCE_QEMU_TCP:
         ring = qemu_tcp_out;

@@ -16,7 +16,7 @@
 #include "process_utils.h"
 
 // Wallet initialisation functions
-void initialise_with_mnemonic(bool temporary_restore, bool force_qr_scan, bool* offer_qr_temporary);
+void initialise_with_mnemonic(bool temporary_restore);
 void get_passphrase(char* passphrase, size_t passphrase_len);
 
 // Pinserver interaction
@@ -155,8 +155,7 @@ static bool get_pin_get_aeskey(jade_process_t* process, const char* title, uint8
     JADE_ASSERT(digit_entry.activity);
     SENSITIVE_PUSH(&digit_entry, sizeof(digit_entry_t));
 
-    // If getting PIN via QRs, free gui memory before attempting QR roundtrip
-    gui_set_current_activity_ex(digit_entry.activity, process->ctx.source == SOURCE_INTERNAL);
+    gui_set_current_activity(digit_entry.activity);
 
 #ifndef CONFIG_DEBUG_UNATTENDED_CI
     if (!run_digit_entry_loop(&digit_entry)) {
@@ -198,8 +197,7 @@ static bool set_pin_get_aeskey(jade_process_t* process, const char* title, uint8
     while (true) {
         reset_digit_entry(&digit_entry, title);
 
-        // If getting PIN via QRs, free gui memory before attempting QR roundtrip
-        gui_set_current_activity_ex(digit_entry.activity, process->ctx.source == SOURCE_INTERNAL);
+        gui_set_current_activity(digit_entry.activity);
 
 #ifndef CONFIG_DEBUG_UNATTENDED_CI
         if (!run_digit_entry_loop(&digit_entry)) {
@@ -240,7 +238,7 @@ static bool set_pin_get_aeskey(jade_process_t* process, const char* title, uint8
         } else {
             // Pins mismatch - try again
             const char* message[] = { "Pin mismatch,", "please try again." };
-            if (!await_continueback_activity(NULL, message, 2, true, NULL)) {
+            if (!await_continueback_activity(NULL, message, 2, true)) {
                 // Abandon setting new pin
                 jade_process_reject_message(process, CBOR_RPC_USER_CANCELLED, "User abandoned setting new PIN");
                 SENSITIVE_POP(&digit_entry);
@@ -331,7 +329,7 @@ static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_c
     // Optionally change PIN
     if (change_pin_requested) {
         const char* question[] = { "Do you want to", "change your PIN?" };
-        if (suppress_pin_change_confirmation || await_yesno_activity("Change PIN", question, 2, true, NULL)) {
+        if (suppress_pin_change_confirmation || await_yesno_activity("Change PIN", question, 2, true)) {
             char new_pin_title[40]; // sufficient
             make_pin_title(process->ctx.source, "Enter New PIN", new_pin_title, sizeof(new_pin_title));
             if (set_pin_get_aeskey(process, new_pin_title, pin, sizeof(pin), aeskey_new, sizeof(aeskey_new))) {
@@ -504,9 +502,7 @@ void auth_user_process(void* process_ptr)
             // waiting for a message reply and may time out.)
             JADE_LOGI("no wallet data, requesting mnemonic");
             const bool temporary_restore = false;
-            const bool force_qr_scan = false;
-            bool offer_qr_temporary = false; // unused - temporary wallet *NOT* intended here
-            initialise_with_mnemonic(temporary_restore, force_qr_scan, &offer_qr_temporary);
+            initialise_with_mnemonic(temporary_restore);
         }
 
         if (!keychain_get()) {

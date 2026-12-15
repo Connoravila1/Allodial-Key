@@ -9,16 +9,21 @@
 #include <wally_crypto.h>
 
 #define PASSPHRASE_MAX_LEN 100
-#define GASERVICE_PATH_LEN (HMAC_SHA512_LEN / 2)
+
+// NOTE: Jade only supports the bip39 English wordlist,
+// with a 12 or 24 word mnemonic phrase.
+#define MNEMONIC_MAXWORDS 24
+
+// The longest valid words in the English wordlist are 8 characters.
+#define MNEMONIC_MAX_WORD_LEN 8
+
+// Size of a buffer for holding a mnemonic phrase.
+// 24 8-character words + 23 spaces + NUL = 216 bytes
+#define MNEMONIC_BUFLEN 216
 
 typedef struct {
-    uint32_t gaservice_path[GASERVICE_PATH_LEN];
-    uint8_t master_unblinding_key[HMAC_SHA512_LEN];
     uint8_t seed[BIP32_ENTROPY_LEN_512];
     struct ext_key xpriv;
-    struct ext_key cached_gaservice_main_root;
-    struct ext_key cached_gaservice_subact_root;
-    const struct ext_key* cached_service;
     size_t seed_len;
 } keychain_t;
 
@@ -27,7 +32,6 @@ typedef enum { PASSPHRASE_WORDLIST, PASSPHRASE_FREETEXT } passphrase_type_t;
 
 void keychain_init_cache(void);
 void keychain_set(const keychain_t* src, uint8_t userdata, bool temporary);
-const struct ext_key* keychain_cached_service(const struct ext_key* service, bool subaccount_root);
 void keychain_clear(void);
 
 const keychain_t* keychain_get(void);
@@ -38,8 +42,6 @@ void keychain_set_passphrase_frequency(passphrase_freq_t freq);
 passphrase_freq_t keychain_get_passphrase_freq();
 void keychain_set_passphrase_type(passphrase_type_t type);
 passphrase_type_t keychain_get_passphrase_type();
-void keychain_set_confirm_export_blinding_key(const bool confirm_export);
-bool keychain_get_confirm_export_blinding_key(void);
 void keychain_persist_key_flags(void);
 
 void keychain_set_temporary(void);

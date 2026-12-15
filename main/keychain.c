@@ -8,15 +8,13 @@
 #include "storage.h"
 #include "utils/malloc_ext.h"
 #include "utils/network.h"
-#include "wallet.h"
 
 #include <sodium/crypto_verify_32.h>
 #include <string.h>
 #include <wally_bip39.h>
-#include <wally_elements.h>
 
-// Size of keydata_t elements - ext-key, ga-path, master-blinding-key
-#define SERIALIZED_KEY_LEN (BIP32_SERIALIZED_LEN + HMAC_SHA512_LEN + HMAC_SHA512_LEN)
+// Size of the serialized keydata_t - just the ext-key
+#define SERIALIZED_KEY_LEN BIP32_SERIALIZED_LEN
 
 // Encrypted length plus hmac (input length given)
 #define ENCRYPTED_DATA_LEN(len) (AES_ENCRYPTED_LEN(len) + HMAC_SHA256_LEN)
@@ -137,17 +135,6 @@ passphrase_type_t keychain_get_passphrase_type(void)
     return (key_flags & KEY_FLAGS_WORDLIST_PASSPHRASE) ? PASSPHRASE_WORDLIST : PASSPHRASE_FREETEXT;
 }
 
-void keychain_set_confirm_export_blinding_key(const bool confirm_export)
-{
-    if (confirm_export) {
-        key_flags |= KEY_FLAGS_CONFIRM_EXPORT_BLINDING_KEY;
-    } else {
-        key_flags &= ~KEY_FLAGS_CONFIRM_EXPORT_BLINDING_KEY;
-    }
-}
-
-bool keychain_get_confirm_export_blinding_key(void) { return (key_flags & KEY_FLAGS_CONFIRM_EXPORT_BLINDING_KEY); }
-
 void keychain_persist_key_flags(void)
 {
     // If both the 'auto-default (ie. empty) passphrase' flag and the 'ask user for passphrase'
@@ -245,27 +232,6 @@ bool keychain_is_network_id_consistent(const network_t network_id)
     return keychain_is_network_type_consistent(network_type);
 }
 
-const struct ext_key* keychain_cached_service(const struct ext_key* const service, const bool subaccount_root)
-{
-    JADE_ASSERT(keychain_data);
-
-    // If no service passed, invalidate cache
-    if (!service) {
-        keychain_data->cached_service = NULL;
-        return NULL;
-    }
-
-    // Recompute cached values if service mismatch
-    if (service != keychain_data->cached_service) {
-        JADE_ASSERT(wallet_get_gaservice_root_key(service, false, &keychain_data->cached_gaservice_main_root));
-        JADE_ASSERT(wallet_get_gaservice_root_key(service, true, &keychain_data->cached_gaservice_subact_root));
-        keychain_data->cached_service = service;
-    }
-
-    // Return cached value
-    return subaccount_root ? &keychain_data->cached_gaservice_subact_root : &keychain_data->cached_gaservice_main_root;
-}
-
 void keychain_get_new_mnemonic(char** mnemonic, const size_t nwords)
 {
     JADE_INIT_OUT_PPTR(mnemonic);
@@ -297,20 +263,9 @@ void keychain_derive_from_seed(const uint8_t* seed, const size_t seed_len, keych
     memcpy(keydata->seed, seed, seed_len);
     keydata->seed_len = seed_len;
 
-    // Use mainnet version by default - will be overridden if key serialised for specific network
-    // (eg. in get_xpub call).
+    // Use mainnet version by default
     JADE_WALLY_VERIFY(bip32_key_from_seed(seed, seed_len, BIP32_VER_MAIN_PRIVATE, 0, &keydata->xpriv));
 
-    // NOTE: 'master_unblinding_key' is stored here as the full output of hmac512, when according to slip-0077
-    // the master unblinding key is only the second half of that - ie. 256 bits.
-    JADE_WALLY_VERIFY(
-        wally_asset_blinding_key_from_seed(seed, seed_len, keydata->master_unblinding_key, HMAC_SHA512_LEN));
-
-    // Compute and cache the path the GA server will use to sign
-    JADE_ASSERT(wallet_calculate_gaservice_path(&keydata->xpriv, keydata->gaservice_path, GASERVICE_PATH_LEN));
-
-    // Ensure cached green-multisig service path roots are unset
-    keydata->cached_service = NULL;
 }
 
 // Derive master key from mnemonic if passed a valid mnemonic
@@ -386,12 +341,8 @@ static void serialize(uint8_t* serialized, const size_t serialized_len, const ke
     JADE_ASSERT(serialized_len == SERIALIZED_KEY_LEN);
     JADE_ASSERT(keydata);
 
-    // ext-key, ga-path, master-blinding-key
+    // ext-key
     JADE_WALLY_VERIFY(bip32_key_serialize(&keydata->xpriv, BIP32_FLAG_KEY_PRIVATE, serialized, BIP32_SERIALIZED_LEN));
-    const bool ret = wallet_serialize_gaservice_path(
-        serialized + BIP32_SERIALIZED_LEN, HMAC_SHA512_LEN, keydata->gaservice_path, GASERVICE_PATH_LEN);
-    JADE_ASSERT(ret);
-    memcpy(serialized + BIP32_SERIALIZED_LEN + HMAC_SHA512_LEN, keydata->master_unblinding_key, HMAC_SHA512_LEN);
 }
 
 static void unserialize(const uint8_t* decrypted, const size_t decrypted_len, keychain_t* keydata)
@@ -400,12 +351,8 @@ static void unserialize(const uint8_t* decrypted, const size_t decrypted_len, ke
     JADE_ASSERT(decrypted_len == SERIALIZED_KEY_LEN);
     JADE_ASSERT(keydata);
 
-    // ext-key, ga-path, master-blinding-key
+    // ext-key
     JADE_WALLY_VERIFY(bip32_key_unserialize(decrypted, BIP32_SERIALIZED_LEN, &keydata->xpriv));
-    const bool ret = wallet_unserialize_gaservice_path(
-        decrypted + BIP32_SERIALIZED_LEN, HMAC_SHA512_LEN, keydata->gaservice_path, GASERVICE_PATH_LEN);
-    JADE_ASSERT(ret);
-    memcpy(keydata->master_unblinding_key, decrypted + BIP32_SERIALIZED_LEN + HMAC_SHA512_LEN, HMAC_SHA512_LEN);
 }
 
 // AES encrypt passed bytes with passed key (uses new random iv).  Also appends HMAC of the encrypted bytes.

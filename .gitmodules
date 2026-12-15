@@ -4,17 +4,6 @@
 [submodule "pinserver"]
 	path = pinserver
 	url = https://github.com/Blockstream/blind_pin_server
-[submodule "components/esp32_bsdiff"]
-	path = components/esp32_bsdiff
-	url = https://github.com/Blockstream/esp32_bsdiff
 [submodule "components/esp32_deflate"]
 	path = components/esp32_deflate
 	url = https://github.com/Blockstream/esp32_deflate
-[submodule "components/cUR"]
-	path = components/cUR
-	url = https://github.com/Blockstream/cUR
-	branch = main
-[submodule "components/k_quirc"]
-	path = components/k_quirc
-	url = https://github.com/Blockstream/k_quirc
-	branch = master

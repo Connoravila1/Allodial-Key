@@ -27,18 +27,6 @@ static bool test_invalid_cbor(void)
         if (rpc_untrusted_parser_init(cbor_bytes, written, &parser, &result) != test->expected_ok) {
             return false;
         }
-
-        const uint8_t* bytes;
-        size_t bytes_len;
-        if (bcur_parse_bytes(cbor_bytes, written, &bytes, &bytes_len) != test->expected_ok) {
-            return false;
-        }
-
-        if (test->expected_ok && (!bytes || !bytes_len)) {
-            return false;
-        } else if (!test->expected_ok && (bytes || bytes_len)) {
-            return false;
-        }
     }
     return true;
 }

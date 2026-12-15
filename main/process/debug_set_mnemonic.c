@@ -2,7 +2,6 @@
 #include "../jade_assert.h"
 #include "../keychain.h"
 #include "../process.h"
-#include "../qrscan.h"
 #include "../sensitive.h"
 #include "../ui.h"
 #include "../utils/cbor_rpc.h"
@@ -16,9 +15,10 @@
 #define NULLSTRING 1
 #define MAX_MNEMONIC_LEN (LONGEST_WORD * NUM_OF_WORDS + NULLSTRING)
 
-// Function to interpret scanned qr code string.
-// Called in this code to test it separately from camera or qr interpretation.
-bool import_and_validate_mnemonic(qr_data_t* qr_data);
+// Function to expand (and validate) a string of mnemonic words or word-prefixes.
+// main/process/mnemonic.c
+bool expand_and_validate_mnemonic(
+    const uint8_t* bytes, size_t bytes_len, char* buf, size_t buf_len, size_t* written);
 
 #ifdef CONFIG_DEBUG_MODE
 void debug_set_mnemonic_process(void* process_ptr)
@@ -31,8 +31,11 @@ void debug_set_mnemonic_process(void* process_ptr)
 
     GET_MSG_PARAMS(process);
 
-    qr_data_t qr_data = { .len = 0, .is_valid = import_and_validate_mnemonic };
-    SENSITIVE_PUSH(&qr_data, sizeof(qr_data));
+    uint8_t mnemonic_in[MAX_MNEMONIC_LEN + 1];
+    size_t mnemonic_in_len = 0;
+    char mnemonic[MNEMONIC_BUFLEN];
+    SENSITIVE_PUSH(mnemonic_in, sizeof(mnemonic_in));
+    SENSITIVE_PUSH(mnemonic, sizeof(mnemonic));
     char passphrase[PASSPHRASE_MAX_LEN + 1];
     SENSITIVE_PUSH(passphrase, sizeof(passphrase));
     const char* p_passphrase = NULL;
@@ -59,23 +62,23 @@ void debug_set_mnemonic_process(void* process_ptr)
         // (as we have no mnemonic entropy to persist)
         temporary_wallet = true;
     } else {
-        // Extract the mnemonic data from the message into the qr_data structure
-        // (ie. as if we had just scanned this string from a qr code)
+        // Extract the mnemonic data (words or word prefixes) from the message
         // If fetching as a string fails, try fetching as bytes
-        rpc_get_string("mnemonic", sizeof(qr_data.data), &params, (char*)qr_data.data, &qr_data.len);
-        if (qr_data.len == 0) {
-            rpc_get_bytes("mnemonic", sizeof(qr_data.data), &params, qr_data.data, &qr_data.len);
+        rpc_get_string("mnemonic", sizeof(mnemonic_in) - 1, &params, (char*)mnemonic_in, &mnemonic_in_len);
+        if (mnemonic_in_len == 0) {
+            rpc_get_bytes("mnemonic", sizeof(mnemonic_in) - 1, &params, mnemonic_in, &mnemonic_in_len);
         }
-        if (qr_data.len == 0) {
+        if (mnemonic_in_len == 0) {
             jade_process_reject_message(
                 process, CBOR_RPC_BAD_PARAMETERS, "Failed to extract mnemonic prefixes from parameters");
             goto cleanup;
         }
 
-        // Here we call into the code used when scanning a qr code, as this facilitates testing
-        // the various supported formats separately from qr recognition/interpretation.
+        // Expand any word prefixes into full words, and validate
         // NOTE: only the English wordlist is supported.
-        if (!import_and_validate_mnemonic(&qr_data)) {
+        mnemonic_in[mnemonic_in_len] = '\0';
+        size_t written_mnemonic = 0;
+        if (!expand_and_validate_mnemonic(mnemonic_in, mnemonic_in_len, mnemonic, sizeof(mnemonic), &written_mnemonic)) {
             jade_process_reject_message(
                 process, CBOR_RPC_BAD_PARAMETERS, "Failed to expand mnemonic prefixes into full mnemonic words");
             goto cleanup;
@@ -94,7 +97,7 @@ void debug_set_mnemonic_process(void* process_ptr)
         }
 
         // Derive a keychain from the passed mnemonic and passphrase
-        if (!keychain_derive_from_mnemonic((const char*)qr_data.data, p_passphrase, &keydata)) {
+        if (!keychain_derive_from_mnemonic(mnemonic, p_passphrase, &keydata)) {
             jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Failed to derive keychain from mnemonic");
             goto cleanup;
         }
@@ -109,7 +112,6 @@ void debug_set_mnemonic_process(void* process_ptr)
     // and remove the restriction on network-types.
     keychain_set(&keydata, (uint8_t)process->ctx.source, temporary_wallet);
     keychain_clear_network_type_restriction();
-    keychain_set_confirm_export_blinding_key(true);
 
     // To be consistent with normal wallet setup in mnemonic.c ...
     if (!temporary_wallet) {
@@ -117,7 +119,7 @@ void debug_set_mnemonic_process(void* process_ptr)
 
         // We need to cache the root mnemonic entropy as it is this that we will persist
         // encrypted to local flash (requiring a passphrase to derive the wallet master key).
-        keychain_cache_mnemonic_entropy((const char*)qr_data.data);
+        keychain_cache_mnemonic_entropy(mnemonic);
     }
 
     jade_process_reply_to_message_ok(process);
@@ -126,7 +128,8 @@ void debug_set_mnemonic_process(void* process_ptr)
 cleanup:
     SENSITIVE_POP(&keydata);
     SENSITIVE_POP(passphrase);
-    SENSITIVE_POP(&qr_data);
+    SENSITIVE_POP(mnemonic);
+    SENSITIVE_POP(mnemonic_in);
     return;
 }
 #endif // CONFIG_DEBUG_MODE

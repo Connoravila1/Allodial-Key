@@ -546,7 +546,7 @@ static bool get_pinserver_aeskey(jade_process_t* process, const uint8_t* pin, co
         // (In a CI build no GUI, so assume 'no' and return the error immediately.)
         if (pir.result == PIN_CAN_RETRY) {
             const char* question[] = { "Failed communicating", "with Oracle - retry ?" };
-            if (await_yesno_activity("Network Error", question, 2, true, NULL)) {
+            if (await_yesno_activity("Network Error", question, 2, true)) {
                 const char* message[] = { "Retrying..." };
                 display_message_activity(message, 1);
                 continue;

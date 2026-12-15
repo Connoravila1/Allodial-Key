@@ -1,11 +1,9 @@
 #ifndef AMALGAMATED_BUILD
-#include "attestation/attestation.h"
 #include "jade_assert.h"
 #include "jade_wally_verify.h"
 #include "keychain.h"
 #include "power.h"
 #include "process.h"
-#include "process/ota_defines.h"
 #include "storage.h"
 #include "utils/cbor_rpc.h"
 #include "utils/network.h"
@@ -15,7 +13,52 @@
 #include <esp_chip_info.h>
 #include <esp_idf_version.h>
 #include <esp_mac.h>
-#include <esp_ota_ops.h>
+
+// Board type - Production Jade (1.0, 1.1, etc.),
+// M5Stack(fire, basic etc.), TTGO, esp32 dev board, etc.
+#if defined(CONFIG_BOARD_TYPE_JADE)
+#define JADE_BOARD_TYPE_NAME "JADE" // Jade 1.0 (with true wheel)
+#elif defined(CONFIG_BOARD_TYPE_JADE_V1_1)
+#define JADE_BOARD_TYPE_NAME "JADE_V1.1" // Jade 1.1 (with jog wheel)
+#elif defined(CONFIG_BOARD_TYPE_JADE_V2)
+#define JADE_BOARD_TYPE_NAME "JADE_V2" // Jade 2 (with physical buttons)
+#elif defined(CONFIG_BOARD_TYPE_JADE_V2C)
+#define JADE_BOARD_TYPE_NAME "JADE_V2C" // Jade Core (Jade 2, no camera/battery)
+#elif defined(CONFIG_BOARD_TYPE_M5_FIRE)
+#define JADE_BOARD_TYPE_NAME "M5FIRE"
+#elif defined(CONFIG_BOARD_TYPE_M5_BLACK_GRAY)
+#define JADE_BOARD_TYPE_NAME "M5BLACKGRAY"
+#elif defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS)
+#define JADE_BOARD_TYPE_NAME "M5STICKCPLUS"
+#elif defined(CONFIG_BOARD_TYPE_M5_STICKC_PLUS_2)
+#define JADE_BOARD_TYPE_NAME "M5STICKCPLUS2"
+#elif defined(CONFIG_BOARD_TYPE_M5_CORES3)
+#define JADE_BOARD_TYPE_NAME "M5CORES3"
+#elif defined(CONFIG_BOARD_TYPE_M5_CORE2)
+#define JADE_BOARD_TYPE_NAME "M5CORE2"
+#elif defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAY)
+#define JADE_BOARD_TYPE_NAME "TTGO_TDISPLAY"
+#elif defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3)
+#define JADE_BOARD_TYPE_NAME "TTGO_TDISPLAYS3"
+#elif defined(CONFIG_BOARD_TYPE_TTGO_TDISPLAYS3PROCAMERA)
+#define JADE_BOARD_TYPE_NAME "TTGO_TDISPLAYS3PROCAMERA"
+#elif defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD2)
+#define JADE_BOARD_TYPE_NAME "WAVESHARE_TOUCH_LCD2"
+#elif defined(CONFIG_BOARD_TYPE_WS_TOUCH_LCD35)
+#define JADE_BOARD_TYPE_NAME "WAVESHARE_TOUCH_LCD35"
+#elif defined(CONFIG_BOARD_TYPE_QEMU) || defined(CONFIG_BOARD_TYPE_QEMU_LARGER)
+#define JADE_BOARD_TYPE_NAME "QEMU"
+#else
+#define JADE_BOARD_TYPE_NAME "UNKNOWN"
+#endif
+
+// hardware 'features' could potentially be a comma-separated list
+// initially it's either 'secure boot' or 'dev' ...
+#ifdef CONFIG_SECURE_BOOT
+#define JADE_BUILD_FEATURES "SB"
+#else
+#define JADE_BUILD_FEATURES "DEV"
+#endif
 
 // The chip-info, mac-id, and running firmware-info, loaded at startup in main.c
 extern esp_app_desc_t running_app_info;
@@ -30,9 +73,9 @@ void build_version_info_reply(const void* ctx, CborEncoder* container)
     const jade_msg_source_t* const source = (const jade_msg_source_t*)ctx;
 
 #ifdef CONFIG_DEBUG_MODE
-    const uint8_t num_version_fields = 23;
+    const uint8_t num_version_fields = 21;
 #else
-    const uint8_t num_version_fields = 16;
+    const uint8_t num_version_fields = 14;
 #endif
 
     CborEncoder map_encoder;
@@ -40,19 +83,15 @@ void build_version_info_reply(const void* ctx, CborEncoder* container)
     JADE_ASSERT(cberr == CborNoError);
 
     add_string_to_map(&map_encoder, "JADE_VERSION", running_app_info.version);
-    add_uint_to_map(&map_encoder, "JADE_OTA_MAX_CHUNK", JADE_OTA_BUF_SIZE);
 
-    // Config - eg. ble/radio enabled in build, or not
-    // defined in ota_defines.h
-    add_string_to_map(&map_encoder, "JADE_CONFIG", JADE_OTA_CONFIG);
+    // Config - this firmware has no radio support
+    add_string_to_map(&map_encoder, "JADE_CONFIG", "NORADIO");
 
     // Board type - Production Jade, M5Stack, esp32 dev board, etc.
-    // defined in ota_defines.h
-    add_string_to_map(&map_encoder, "BOARD_TYPE", JADE_OTA_BOARD_TYPE);
+    add_string_to_map(&map_encoder, "BOARD_TYPE", JADE_BOARD_TYPE_NAME);
 
     // hardware 'features' eg. 'secure boot' or 'dev' etc.
-    // defined in ota_defines.h
-    add_string_to_map(&map_encoder, "JADE_FEATURES", JADE_OTA_FEATURES);
+    add_string_to_map(&map_encoder, "JADE_FEATURES", JADE_BUILD_FEATURES);
 
     const char* idfversion = esp_get_idf_version();
     add_string_to_map(&map_encoder, "IDF_VERSION", idfversion);
@@ -66,9 +105,6 @@ void build_version_info_reply(const void* ctx, CborEncoder* container)
     map_string(hexstr, safe_toupper);
     add_string_to_map(&map_encoder, "EFUSEMAC", hexstr);
     JADE_WALLY_VERIFY(wally_free_string(hexstr));
-
-    // Attestation initialised
-    add_boolean_to_map(&map_encoder, "ATTESTATION_INITIALISED", attestation_initialised());
 
     // Battery level
     add_uint_to_map(&map_encoder, "BATTERY_STATUS", power_get_battery_status());

@@ -1,14 +1,7 @@
 #ifndef UI_H_
 #define UI_H_
 
-#include "assets.h"
 #include "gui.h"
-
-struct wally_tx;
-
-// Maximum length of message which can be fully displayed on
-// 'sign-message' screen - longer messages display the hash
-#define MAX_DISPLAY_MESSAGE_LEN 192
 
 // Keyboard entry screens
 #define MAX_KB_ENTRY_LEN 256
@@ -86,20 +79,6 @@ typedef struct {
     gui_view_node_t* text;
 } home_menu_entry_t;
 
-// Whether QR Frame Guides (box corners) should be shown
-typedef enum { QR_GUIDE_HIDE, QR_GUIDE_SHOW } qr_guide_type_t;
-
-// Output is confidential/blinded
-#define OUTPUT_FLAG_CONFIDENTIAL (1 << 0)
-// Output has a blinding public key
-#define OUTPUT_FLAG_HAS_BLINDING_KEY (1 << 1)
-// Output is ours (belongs to a wallet controlled by this Jade)
-#define OUTPUT_FLAG_IS_OURS (1 << 2)
-// Output is a change output for this wallet (only set with OUTPUT_FLAG_IS_OURS)
-#define OUTPUT_FLAG_CHANGE (1 << 3)
-// Output has unblinded asset and value
-#define OUTPUT_FLAG_HAS_UNBLINDED (1 << 4)
-
 // Progress bar
 typedef struct {
     bool transparent;
@@ -161,7 +140,7 @@ gui_activity_t* make_show_message_activity(const char* message[], size_t message
     btn_data_t* hdrbtns, size_t num_hdrbtns, btn_data_t* ftrbtns, size_t num_ftrbtns);
 
 // Activity to show a single value
-gui_activity_t* make_show_single_value_activity(const char* name, const char* value, const bool show_helpbtn);
+gui_activity_t* make_show_single_value_activity(const char* name, const char* value);
 
 // Make activity that displays a simple message - cannot be dismissed by caller
 gui_activity_t* display_message_activity(const char* message[], size_t message_size);
@@ -178,14 +157,14 @@ void await_error_3(const char* msg1, const char* msg2, const char* msg3);
 
 // Activity that displays a message and awaits a 'Yes'/'Continue' or 'No'/'Skip'/'Back' event
 bool await_yesno_activity(
-    const char* title, const char* message[], size_t message_size, bool default_selection, const char* help_url);
+    const char* title, const char* message[], size_t message_size, bool default_selection);
 // As above, but the 'Yes' button is marked critical - for destructive/irreversible actions
 bool await_yesno_activity_critical(
-    const char* title, const char* message[], size_t message_size, bool default_selection, const char* help_url);
+    const char* title, const char* message[], size_t message_size, bool default_selection);
 bool await_skipyes_activity(
-    const char* title, const char* message[], size_t message_size, bool default_selection, const char* help_url);
+    const char* title, const char* message[], size_t message_size, bool default_selection);
 bool await_continueback_activity(
-    const char* title, const char* message[], size_t message_size, bool default_selection, const char* help_url);
+    const char* title, const char* message[], size_t message_size, bool default_selection);
 
 // Updatable label with left/right arrows
 gui_activity_t* make_carousel_activity(const char* title, gui_view_node_t** label, gui_view_node_t** item);
