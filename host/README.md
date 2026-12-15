@@ -32,8 +32,10 @@ $C replace shop.example 1          # "the computer leaked": move to generation 1
 
 ## Bluetooth LE (Linux)
 
-Pair once with BlueZ, then use `--device ble:ADDR[/random]` (the firmware's
-address type is random; the default without a suffix is public):
+Pair once with BlueZ, then use `--device ble:ADDR[/random|/public]`.
+Normal builds advertise a private (random) address; the unattended test
+build a fixed public one (the LilyGO: `ble:20:50:0D:81:79:A1/public`).
+Without a suffix the address is taken as public.
 
 ```
 bluetoothctl                 # power on, agent on, default-agent
