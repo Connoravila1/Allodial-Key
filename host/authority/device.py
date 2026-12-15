@@ -98,11 +98,12 @@ def _http_relay(params: dict) -> dict:
 
 
 class Device:
-    def __init__(self, transport, on_log=None, http_request_fn=_http_relay):
+    def __init__(self, transport, on_log=None, http_request_fn=_http_relay, on_noise=None):
         self.t = transport
         self.buf = b''
         self.next_id = 0
         self.on_log = on_log
+        self.on_noise = on_noise
         self.http_request_fn = http_request_fn
 
     @classmethod
@@ -124,15 +125,31 @@ class Device:
 
     # -- framing --------------------------------------------------------
 
+    def _noise(self, data: bytes):
+        if self.on_noise:
+            self.on_noise(data)
+
     def _read_message(self, timeout: float):
         deadline = time.monotonic() + timeout
         while True:
             while self.buf:
+                # Every message is a CBOR map.  Anything else at the front is
+                # noise (boot or panic text on the same UART); skip it, or a
+                # stray byte that reads as a huge length would swallow the
+                # replies behind it.
+                i = 0
+                while i < len(self.buf) and not 0xa0 <= self.buf[i] <= 0xbb:
+                    i += 1
+                if i:
+                    self._noise(self.buf[:i])
+                    self.buf = self.buf[i:]
+                    continue
                 try:
                     msg, used = cbor.decode_prefix(self.buf)
                 except EOFError:
                     break  # need more bytes
                 except (cbor.CborError, UnicodeDecodeError, ValueError):
+                    self._noise(self.buf[:1])
                     self.buf = self.buf[1:]  # resync past noise
                     continue
                 self.buf = self.buf[used:]

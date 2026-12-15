@@ -39,6 +39,10 @@ def connect():
         host, _, port = rest.rpartition(':')
         return Device.tcp(host or 'localhost', int(port))
     if kind == 'serial':
+        noise = os.environ.get('NOISE_LOG')  # keep any non-message output (boot or panic text)
+        if noise:
+            f = open(noise, 'ab', buffering=0)
+            return Device.serial(rest, on_noise=f.write)
         return Device.serial(rest)
     raise ValueError(spec)
 

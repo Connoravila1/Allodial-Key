@@ -109,7 +109,12 @@ uint16_t power_get_vbat(void)
 {
     JADE_ASSERT(adc1_handle);
     int raw_adc, voltage;
-    ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, BATTERY_ADC_CHANNEL, &raw_adc));
+    // The GUI task (status bar) and the message task (get_version_info) both
+    // read the battery; a read that collides times out.  Keep the last value
+    // rather than abort and restart the device.
+    if (adc_oneshot_read(adc1_handle, BATTERY_ADC_CHANNEL, &raw_adc) != ESP_OK) {
+        return (uint16_t)(ema_voltage * 2);
+    }
     if (adc1_cali_chan0_handle) {
         ESP_ERROR_CHECK(adc_cali_raw_to_voltage(adc1_cali_chan0_handle, raw_adc, &voltage));
     } else {

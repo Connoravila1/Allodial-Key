@@ -158,6 +158,7 @@ def main(argv=None):
                 print('Enter your PIN on the device...')
                 print('unlocked' if dev.auth_user(a.network) else 'not unlocked')
             elif a.cmd == 'test-seed':
+                print('The device shows "Warning: debug wallet": press Continue...')
                 dev.debug_set_mnemonic(TEST_MNEMONIC)
                 print('test seed loaded (public mnemonic: never use for anything real)')
             elif a.cmd == 'watchonly':
