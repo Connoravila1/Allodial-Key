@@ -15,7 +15,7 @@
 #include "jade_assert.h"
 
 // This should be the size of the largest valid input message.
-// Used by serial when reading data in.
+// Used by ble and serial when reading data in.
 // NOTE: limited to 17k when SPIRAM not enabled.
 #ifndef CONFIG_SPIRAM
 #define MAX_INPUT_MSG_SIZE (1024 * 17)
@@ -24,7 +24,7 @@
 #endif
 
 // This should be the size of the largest valid output message.
-// Used by serial when sending messages. (pinserver handshake)
+// Used by ble and serial when sending messages. (pinserver handshake)
 #define MAX_OUTPUT_MSG_SIZE (1024 * 3)
 
 // Cbor encoding function prototype
@@ -43,7 +43,8 @@ typedef bool (*outbound_message_writer_fn_t)(const uint8_t*, size_t, void*);
 typedef enum {
     SOURCE_NONE,
     SOURCE_SERIAL,
-    SOURCE_QEMU_TCP
+    SOURCE_QEMU_TCP,
+    SOURCE_BLE
 #ifdef CONFIG_LIBJADE
     ,
     SOURCE_LIBJADE
@@ -79,7 +80,7 @@ void dump_mem_report(void);
 #endif
 
 WARN_UNUSED_RESULT bool jade_process_init(
-    TaskHandle_t** serial_handle, TaskHandle_t** qemu_tcp_handle, TaskHandle_t** gui_handle);
+    TaskHandle_t** serial_handle, TaskHandle_t** ble_handle, TaskHandle_t** qemu_tcp_handle, TaskHandle_t** gui_handle);
 
 // Initialise and cleanup jade process structs
 void init_jade_process(jade_process_t* process_ptr);

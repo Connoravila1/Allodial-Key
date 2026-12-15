@@ -84,8 +84,12 @@ void build_version_info_reply(const void* ctx, CborEncoder* container)
 
     add_string_to_map(&map_encoder, "JADE_VERSION", running_app_info.version);
 
-    // Config - this firmware has no radio support
+    // Config - whether this firmware has Bluetooth
+#ifdef CONFIG_BT_ENABLED
+    add_string_to_map(&map_encoder, "JADE_CONFIG", "BLE");
+#else
     add_string_to_map(&map_encoder, "JADE_CONFIG", "NORADIO");
+#endif
 
     // Board type - Production Jade, M5Stack, esp32 dev board, etc.
     add_string_to_map(&map_encoder, "BOARD_TYPE", JADE_BOARD_TYPE_NAME);

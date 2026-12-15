@@ -11,6 +11,7 @@
 
 #include "display.h"
 
+#include "ble/ble.h"
 #include "button_events.h"
 #include "gui.h"
 #include "idletimer.h"
@@ -83,10 +84,12 @@ struct {
     gui_view_node_t* title;
     gui_view_node_t* battery_text;
     gui_view_node_t* usb_text;
-    gui_view_node_t* spare_text;
+    gui_view_node_t* ble_text;
 
     uint8_t last_battery_val;
     bool last_usb_val;
+    bool last_ble_val;
+    bool last_ble_connected;
     uint8_t battery_update_counter;
 
     TaskHandle_t task_handle;
@@ -185,10 +188,14 @@ static void make_status_bar(void)
     gui_set_align(status_bar.usb_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(status_bar.usb_text, status_parent);
 
+#ifdef CONFIG_BT_ENABLED
+    gui_make_text_font(&status_bar.ble_text, "E", TFT_DARKGREY, JADE_SYMBOLS_16x16_FONT);
+#else
     // Empty placeholder - keeps the status bar column layout unchanged
-    gui_make_text_font(&status_bar.spare_text, "", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
-    gui_set_align(status_bar.spare_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-    gui_set_parent(status_bar.spare_text, status_parent);
+    gui_make_text_font(&status_bar.ble_text, "", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
+#endif
+    gui_set_align(status_bar.ble_text, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
+    gui_set_parent(status_bar.ble_text, status_parent);
 
     gui_make_text_font(&status_bar.battery_text, "0", TFT_WHITE, JADE_SYMBOLS_16x32_FONT);
     gui_set_align(status_bar.battery_text, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
@@ -2221,6 +2228,23 @@ static bool update_status_bar(const bool force_redraw)
     // since we don't want to redraw each update individually, but rather
     // capture in a single repaint after all nodes are updated.
     if ((status_bar.battery_update_counter % 10) == 0) {
+#ifdef CONFIG_BT_ENABLED
+        const bool new_ble = ble_enabled();
+        const bool new_ble_connected = ble_connected();
+#else
+        const bool new_ble = false;
+        const bool new_ble_connected = false;
+#endif
+
+        if (new_ble != status_bar.last_ble_val || new_ble_connected != status_bar.last_ble_connected) {
+            status_bar.last_ble_val = new_ble;
+            status_bar.last_ble_connected = new_ble_connected;
+
+            update_text_node_text(status_bar.ble_text, new_ble_connected ? "Q" : "E");
+            gui_set_color(status_bar.ble_text, new_ble_connected ? TFT_WHITE : TFT_DARKGREY);
+            status_bar.updated = true;
+        }
+
         const bool new_usb = usb_is_powered();
         if (new_usb != status_bar.last_usb_val) {
             status_bar.last_usb_val = new_usb;

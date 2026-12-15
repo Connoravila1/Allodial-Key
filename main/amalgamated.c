@@ -29,6 +29,9 @@ void __wrap_abort(void);
 #include "./authority.c"
 #include "./authority_message.c"
 #include "./authority_pages.c"
+#ifdef CONFIG_BT_ENABLED
+#include "./ble/ble.c"
+#endif // CONFIG_BT_ENABLED
 #include "./display.c"
 #include "./display_hw.c"
 #include "./fonts/DefaultFont.c"
@@ -81,6 +84,7 @@ void __wrap_abort(void);
 #endif // CONFIG_LIBJADE
 #include "./storage.c"
 #include "./ui/authority.c"
+#include "./ui/ble_confirm.c"
 #include "./ui/dashboard.c"
 #include "./ui/dialogs.c"
 #include "./ui/digit_entry.c"

@@ -8,6 +8,9 @@ typedef enum {
     BTN_YES,
     BTN_NO,
 
+    BTN_BLE_CONFIRM,
+    BTN_BLE_DENY,
+
     BTN_MNEMONIC_TYPE,
     BTN_MNEMONIC_ADVANCED,
     BTN_MNEMONIC_METHOD,

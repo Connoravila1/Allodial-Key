@@ -1,4 +1,5 @@
 #ifndef AMALGAMATED_BUILD
+#include "../ble/ble.h"
 #include "../button_events.h"
 #include "../display.h"
 #include "../input.h"
@@ -1356,14 +1357,15 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
             main_thread_action = MAIN_THREAD_ACTIVITY_NONE;
         }
 
-        // Ensure to clear any decrypted keychain if in-use usb- connection lost.
+        // Ensure to clear any decrypted keychain if in-use ble- or usb- connection lost.
         // Allow serial to be plugged even if we're not unlocked over serial for eg. charging.
         // NOTE: if this clears a populated keychain then this loop will complete
         // and cause this function to return.
         // NOTE: only applies to a *persisted* keychain - ie if we have a pin set, and *NOT*
         // if this is a temporary/emergency-restore wallet.
         if (initial_has_pin && initial_keychain && !keychain_has_temporary()) {
-            if (initial_userdata == SOURCE_SERIAL && !usb_is_powered()) {
+            if ((initial_userdata == SOURCE_SERIAL && !usb_is_powered())
+                || (initial_userdata == SOURCE_BLE && !ble_connected())) {
                 JADE_LOGI("Connection lost - clearing keychain");
                 keychain_clear();
             }

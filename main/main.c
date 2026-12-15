@@ -36,6 +36,7 @@
 #include "qemu_tcp.h"
 #endif
 
+#include "ble/ble.h"
 #include "idletimer.h"
 #include "power.h"
 #include "smoketest.h"
@@ -146,10 +147,11 @@ static void validate_running_image(void)
 static void boot_process(void)
 {
     TaskHandle_t* serial_handle = NULL;
+    TaskHandle_t* ble_handle = NULL;
     TaskHandle_t* qemu_tcp_handle = NULL;
     TaskHandle_t* gui_handle = NULL;
 
-    if (!jade_process_init(&serial_handle, &qemu_tcp_handle, &gui_handle)) {
+    if (!jade_process_init(&serial_handle, &ble_handle, &qemu_tcp_handle, &gui_handle)) {
         JADE_ABORT();
     }
 
@@ -220,6 +222,14 @@ static void boot_process(void)
     random_full_initialization();
 
     jade_wally_init();
+
+#ifdef CONFIG_BT_ENABLED
+    // NOTE: in this fork BLE always starts here, and advertises, with no settings flag.
+    // Delay BLE initialisation until random and wally are ready.
+    if (!ble_init(ble_handle)) {
+        JADE_ABORT();
+    }
+#endif
 
     // Check if the user had clicked.
     int32_t ev_id;
