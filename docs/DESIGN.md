@@ -1,16 +1,17 @@
 # Key tree design
 
-How one or two seed phrases turn into every key a person uses, who holds
-which part, and what still works when a part is lost.  Sections 2 to 7 are
-built (branch `key-tree`); section 8 is designed and not built yet.
+How one seed phrase turns into every key a person uses, who holds which
+part, and what still works when a part is lost.  Everything described is
+built (branch `key-tree`).
 
 Decided (Connor, 15 Dec 2026):
 
 - secp256k1 and BIP32, BIP39 seeds;
 - **only primitives Bitcoin itself uses**: secp256k1 (BIP32, BIP340),
   SHA-256, HMAC-SHA512, PBKDF2 for BIP39.  Post-quantum means hash-based;
-- a post-quantum switch built in from the start, as with QOP, but simpler,
-  since there is no consensus to satisfy;
+- post-quantum from the start: every owner signature is also a hash-based
+  signature of our own, on SHA-256 alone, and recognizers require both
+  (section 8);
 - no network: Bitcoin inspires the architecture and is not part of it;
 - signing only: encryption is not part of the foundation (a later use could
   take an unused hardened branch without changing anything here);
@@ -38,8 +39,9 @@ This project makes the model general: a Bitcoin-grade root that anything can
 be anchored to.  The proof of concept tests a capability, not a use: does the
 model carry over intact once the money is removed?  The device holds a seed,
 derives a general key tree, hands out lower-privilege keys while the root
-stays unreachable, survives a leak, is ready for a quantum switch, contains no
-Bitcoin, and offers a plain interface any application could build on.
+stays unreachable, survives a leak, has a hash-based answer to a quantum
+forger, contains no Bitcoin, and offers a plain interface any application
+could build on.
 
 What can be built on it follows from the design, as it did for Bitcoin.
 Uses are not part of this document.
@@ -52,7 +54,7 @@ question (section 9).
 
 | Bitcoin | Here | Meaning |
 |---|---|---|
-| seed | **seed** | 12 or 24 BIP39 words. The only backup. A second, **recovery seed** is optional (section 8). |
+| seed | **seed** | 12 or 24 BIP39 words. The only backup. |
 | account | **wallet** | A separate branch. Wallets cannot be linked to each other. As many as you want. |
 | address | **address** | The keys for one relationship, named by a short **context** string. One relationship never sees another's keys. |
 | xpub, watch-only wallet | **watch-only key** | Can make every owner key of a wallet and recognise its signatures. Cannot sign. |
@@ -69,7 +71,8 @@ m / P' / w'                                wallet w
          │    └── c0 / c1 / c2 / c3        owner key for context c   (non-hardened)
          ├── 1' / g'                       everyday branch, generation g: its xprv goes to a computer
          │    └── c0' / c1' / c2' / c3'    everyday key for context c (hardened)
-         └── 2'                            reserved: quantum switch pool (section 8)
+         └── 2'                            owner hash-based keys (section 8)
+              └── c0' / c1' / c2' / c3'    hash-based owner key for context c (hardened)
 ```
 
 - **P'**: a purpose number of our own, so the tree never meets a Bitcoin
@@ -105,7 +108,7 @@ shows the name before using any key under it, so the name is what you approve.
 
 | Holder | Holds | Can | Cannot |
 |---|---|---|---|
-| Device | seed (behind PIN) | everything; owner signatures; issue everyday branches; replace everyday keys | — |
+| Device | seed (behind PIN) | everything; owner signatures (curve and hash-based); issue everyday branches; replace everyday keys | — |
 | Computer | the watch-only key; an everyday branch, if given one | make owner keys for any context; sign day to day as the everyday key | owner signatures; replace keys |
 | Anything else | the watch-only key, or one context's everyday key | recognise your owner keys; or act for that one context | sign anywhere else |
 
@@ -116,12 +119,14 @@ real consequences, and the screen says so.
 ## 5. An address in use
 
 At sign-up with anything that will check your signatures, the computer
-registers, with no device needed:
+registers:
 
 - the **everyday key**, which signs day to day;
-- the **owner key**, computed from the watch-only key, which the other side
-  stores and which alone may replace the everyday key later;
-- later, the next **switch pool hash** (section 8).
+- the **owner key pair**, which the other side stores and which alone may
+  replace the everyday key later: the curve key, computed from the
+  watch-only key, and the hash-based key, which only the device can give
+  (once per address, on approval), since hash-based keys have no public
+  derivation.
 
 That is the hot/cold split Bitcoin users already run, per relationship: the
 computer does the daily work, and the device in the drawer is what the other
@@ -135,8 +140,7 @@ side trusts in the end.
 | Watch-only key | Privacy only: whoever has it can link that wallet's owner keys. Nobody can sign. | Same weakness as a leaked Bitcoin xpub. Separate wallets for things that must stay apart. |
 | Computer (everyday generation g) | The thief can sign as your everyday key until it is replaced. | The device signs, with each context's owner key, "the everyday key for this context is now the one from generation g+1" (`authority_replace`). |
 | Device | Nothing, if the PIN holds. | New device, same seed. |
-| Main seed | Everything under it. | The switch (section 8), once built, if its pool comes from the recovery seed. |
-| Both seeds | Everything. | None, as with a stolen Bitcoin seed. |
+| Seed | Everything. | None, as with a stolen Bitcoin seed. |
 
 The replacement: `TH("authority/v0/replace", len(context) || context ||
 be32(g) || new everyday key)`, signed by the owner key.  The device derives
@@ -149,9 +153,9 @@ the new everyday key itself, so a host cannot slip in a key of its own.
 |---|---|---|
 | `authority_get_watchonly {wallet}` | "Share the watch-only key of wallet #w?" | chain code and public key of `m/P'/w'/0'` |
 | `authority_get_everyday {wallet, generation}` | "Give this computer the everyday key...", "It can sign as you until the key is replaced." | chain code and private key of `m/P'/w'/1'/g'` |
-| `authority_get_pubkey {wallet, context}` | the context | owner key |
-| `authority_sign {wallet, context, message, ae_host_commitment}` | context, full message on as many pages as needed, ID | anti-exfil commitment, then signature |
-| `authority_replace {wallet, context, generation, ae_host_commitment}` | context, generation, ID | new everyday key, anti-exfil commitment, then signature |
+| `authority_get_pubkey {wallet, context}` | the context | owner key pair |
+| `authority_sign {wallet, context, message, ae_host_commitment}` | context, full message on as many pages as needed, ID | commitments, then both signatures |
+| `authority_replace {wallet, context, generation, ae_host_commitment}` | context, generation, ID | new everyday key, commitments, then both signatures |
 
 - Messages: 1 to 512 printable ASCII characters, no space at either end, no
   two together; signed hash `TH("authority/v0/message", len(context) ||
@@ -159,77 +163,74 @@ the new everyday key itself, so a host cannot slip in a key of its own.
 - The device chooses every line break and never breaks next to a space, so
   every space is visible; text it cannot show that way is refused.
 - Anti-exfil (Connor's standard, BIP340 part) on every owner signature, so a
-  dishonest device cannot leak the seed through nonces.
+  dishonest device cannot leak the seed through nonces.  The hash-based
+  signature gets the same protection (section 8).
+- An owner signature is an exchange: the request, then
+  `authority_signature {ae_host_entropy}`, which returns the BIP340
+  signature and the number of parts of the hash-based one, then
+  `authority_hash_signature {part}` for each part in order (2 KB each, since
+  a reply is at most 3 KB).
 - `wallet` is optional (default 0).  Malformed input is refused, never
   crashes the device.
 
 
-## 8. Quantum (designed, not built)
+## 8. Quantum
 
-Signatures can switch later: a forged signature only matters once a forger
-exists, so it is enough that every address can move to a post-quantum key
-the moment it is needed, without registering anew.  This is QOP's idea,
-minus the consensus constraints.
+A forged signature only matters once a forger exists.  What a forger must
+never get is the owner's power, because the owner key decides which everyday
+key counts: forge one owner signature and the address is taken over.  So the
+owner signs everything twice from the start, once with BIP340 and once with
+a hash-based signature, and a recognizer stores both owner keys at sign-up
+and requires both signatures.  Everyday signatures stay curve-only: they are
+the fast, convenient part, and they are replaceable.
 
-### The switch
+When the curve is in doubt, each recognizer stops trusting curve signatures
+on its own date, by its own decision.  Nothing is sent, nothing re-registered:
+the hash-based half of every owner signature it has checked since sign-up
+still stands.  The device and the seed do nothing different.
 
-Everything here is built from SHA-256 alone, the same as QOP's W.
+### The signature
 
-- **Switch pool.**  Each wallet has a pool of one-time keys (WOTS+C as in QOP:
-  16 chains, w = 256, 128 bits, 4,080 hashes to make one key), from
-  `m/P'/w'/2'/i'`.  The pool comes from the **recovery seed** if you keep
-  one, otherwise from the main seed.  The device exports the hashes of the
-  pool's public keys, 32 bytes each, 4,096 at a time; they travel with the
-  watch-only key.
-- **At registration** the computer gives each counterparty the next unused
-  pool hash (section 5).  The hashes are unrelated random-looking values, so
-  they link nothing.
-- **To switch an address,** the device signs with that pool entry's one-time
-  key a single message fixed by the seed: "entry i now answers to `R_i`",
-  where `R_i` is the root of a Merkle tree of 1,024 further one-time keys,
-  derived from the same entry.  The counterparty checks the signature against
-  the stored hash, and from then on accepts only signatures from that tree,
-  including any later replacement of everyday keys.  The last key in a tree
-  signs the root of the next one, so there is no limit.
-- **No state for the switch itself.**  The pool key only ever signs that one
-  message, and the signature is deterministic, so signing it again, after a
-  restore or on a second device, gives the same bytes.  The same reason QOP's
-  dated keys need no state.
+Stateless, hash-based, on SHA-256 alone: the structure of SPHINCS+
+(Bernstein et al., 2019), with our own parameters and our own tweakable hash,
+not NIST's standard version of it.  Stateless means the device remembers
+nothing between signatures, so there is no switch message, no pool of
+one-time keys, no counter to lose, and a device restored from the seed signs
+exactly as before.
 
-After the switch: **stateful signing, stateless backup**, the same as QOP's W.
+| | |
+|---|---|
+| Key | `m/P'/w'/2'/c0'/c1'/c2'/c3'` (hardened); its 32-byte private key seeds the scheme |
+| Hypertree | height 21, 7 layers of 8-leaf trees |
+| Few-time layer | 36 trees of 64 leaves |
+| One-time chains | w = 8, 46 chains |
+| Hash | `SHA256(pk_seed, tag, address, input)`, first 16 bytes (128-bit outputs) |
+| Public key | 32 bytes |
+| Signature | 9,536 bytes |
+| Lifetime | parameters chosen for at most 2^20 signatures per key, a million owner actions per address |
 
-- Signing: each tree position signs once, so the device keeps a note of the
-  next position for each switched address.
-- Backup: the seed alone.  Losing the note costs nothing, because each
-  address has exactly one verifier: the counterparty has seen every position
-  used, tells a restored device where to continue, and refuses any position
-  it has seen before.  A reused position can therefore never be used against
-  it.
-- A signature is 266 bytes plus a 320-byte Merkle path.  Nothing here has to
-  fit in a block.
+The parameters minimize what the person waits for: signing plus sending
+over a 115,200-baud serial link, the slowest part of the device.  Measured
+on the LilyGO T-Display (ESP32 at 240 MHz):
 
-Cost on the device, unmeasured on the ESP32: a pool of 4,096 is about 17
-million hashes, done once; a switch is about 4.2 million hashes per address,
-to build its tree.
+| Step | Time |
+|---|---|
+| Both signatures, on the device's two cores | 0.79 s |
+| Sending the 9,536 bytes | 1.05 s |
+| From the host's entropy to the last byte | 1.85 s |
 
-### One mechanism for two failures
+Checking a signature takes about 1,500 hashes, instant on a computer.
 
-With the pool on a recovery seed kept somewhere else, the switch answers
-both a broken curve and a stolen main seed:
+**Anti-exfil.**  The scheme has one free value, its 16-byte randomizer, and a
+dishonest device could hide seed bits in it.  So the randomizer is fixed by
+both sides: with its commitment the device sends `rdev`, derived from its
+key, the host's commitment and the message; after the host reveals its
+entropy, the randomizer is `TH(rdev || host entropy)`.  Neither side can
+steer it, and everything else in the signature follows from the key, the
+randomizer and the message, so the host checks every byte before passing the
+signature on.
 
-- a thief with the main seed can sign as you until you act, but can never
-  take an address over, because the only accepted successor comes from a seed
-  they do not have;
-- a quantum attacker who can forge every secp256k1 signature gets the same
-  nothing, because the pool and the trees are hash-based.
-
-With one seed only, the switch still covers the quantum case, not theft.
-The pool hash is KERI's pre-rotation idea, done per address so commitments
-stay unlinkable, with a post-quantum successor.
-
-You decide when to switch, per address or all at once.  A counterparty may
-also refuse curve signatures from a date it chooses.  Nothing is
-re-registered either way.
+**What it does not cover.**  A stolen seed, as in Bitcoin (section 6).
 
 
 ## 9. Open
@@ -242,12 +243,13 @@ Each with why it is open and the next step:
   a name.
 - **Shared or separate seed from a Bitcoin wallet.**  The purpose number keeps
   the trees apart either way.  Connor's call; nothing depends on it.
-- **Recovery seed on the same device or a second one.**  Loading both seeds
-  on one device puts both at risk together.  The recovery seed is only needed
-  to export the switch pool and to switch.  Decide when building section 8.
-- **Device speed for section 8.**  Measure on the ESP32 a pool of 4,096
-  one-time keys and one 1,024-key tree (QOP's code).  Decides the pool batch
-  size and the tree height.
+- **Everyday signing once the curve is cut off.**  Until then everyday keys
+  are curve-only by design.  After a recognizer's cutoff, only owner
+  signatures count for it.  Next step: decide whether everyday keys get a
+  hash-based form, once real use shows how often they sign.
+- **The link.**  Sending the hash signature takes longer than making it.
+  Bluetooth is being restored; measure it, and a faster serial rate, on the
+  LilyGO.
 - **Companion app.**  Desktop first, on the Python library (`host/`).
   Blockstream's app (`green_android`, GPL-3.0) runs nearly everything through
   its Bitcoin library; only its `jade/` module (about 3.4k lines: USB,
@@ -267,6 +269,8 @@ Arrived at independently; each supports a part of the design.
   ePrint 2022/084): BIP32-derived FIDO2 keys with global revocation that works
   with existing servers.
 - **KERI**: pre-rotation, committing to the digest of the next key.
-- **QOP** (our own Bitcoin proposal): the one-time key construction, the
-  fixed-message trick that removes signing state, and "stateful signing,
-  stateless backup".
+- **QOP** (our own Bitcoin proposal): a hash-based key beside the Schnorr
+  key, so that a quantum forger gets nothing, from the start.
+- **SPHINCS+** (Bernstein, Hülsing, Kölbl, Niederhagen, Rijneveld,
+  Schwabe, CCS 2019): the stateless hash-based construction our signature
+  follows.
