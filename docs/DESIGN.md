@@ -6,8 +6,10 @@ a part is lost.  It replaces nothing yet; the prototype on `main` and the
 cut-down on `message-only-wip` predate it and will be brought in line once this
 is settled.
 
-Status: draft for discussion, 15 Dec 2026.  Decided so far: secp256k1 only,
-BIP32, BIP39 seeds.  Everything else here is a proposal.
+Status: draft 2 for discussion, 15 Dec 2026.  Decided so far (Connor):
+secp256k1 by default, BIP32, BIP39 seeds; ready for a post-quantum switch
+from the start; companion on desktop first.  Everything else here is a
+proposal.
 
 
 ## 1. What the device is for
@@ -124,18 +126,30 @@ you remember comes back from the seed.
 Data is locked to an address's encryption key (owner branch `1'`).  Your own data uses
 contexts for your own vaults, for example `vault:photos`.
 
-To lock an item (no device needed; anyone with the public key can do it):
+Locking is post-quantum from day one, not switched later: an item stored
+today can be recorded and opened by whoever builds a quantum computer in
+twenty years (section 8).  So every item key mixes a curve secret with an
+ML-KEM-768 (FIPS 203) secret, and stays safe if either holds.
+
+Each wallet has one ML-KEM key pair, made deterministically from the
+device's private key at `m/P'/w'/1'` and tag `authority/v0/ml-kem`.  Its
+public half travels with the watch-only key.
+
+To lock an item (no device needed; anyone with the public keys can do it):
 
 1. pick a fresh random `e`, compute `E = e·G`;
 2. `S` = x-coordinate of `e·P`, where `P` is the address's encryption key;
-3. `K = SHA256(tag || tag || S || E || P)` with tag `authority/v0/item-key`;
-4. encrypt with ChaCha20-Poly1305 (RFC 8439) under `K`, zero nonce (`K` is
-   never reused, since `e` is fresh), and store `E` with the ciphertext.
+3. `(C, s) = ML-KEM.Encaps(ek)` with the wallet's ML-KEM public key `ek`;
+4. `K = SHA256(tag || tag || S || s || E || C || P)` with tag
+   `authority/v0/item-key`;
+5. encrypt with ChaCha20-Poly1305 (RFC 8439) under `K`, zero nonce (`K` is
+   never reused, since `e` and `s` are fresh), and store `E` and `C` with the
+   ciphertext.
 
-To open it, only the holder of `p` can compute `S = x(p·E)` and so `K`.  For
-owner keys that is the device, which shows the context and how many items
-it is asked to open, returns the item keys `K` (never `p`, never `S`), and
-rejects any `E` that is not a valid curve point.
+To open it, only the holder of `p` and the ML-KEM private key can compute
+`K`.  For owner keys that is the device, which shows the context and how many
+items it is asked to open, returns the item keys `K` (never `p`, `S` or `s`),
+and rejects any `E` that is not a valid curve point.
 
 What this gives:
 
@@ -155,26 +169,76 @@ keep the plaintext.  The device decides who reads; it cannot make them forget.
 | Watch-only key leaks | Privacy only: whoever has it can link that wallet's owner addresses. Nobody can sign or read. | Same weakness as a leaked Bitcoin xpub. Use separate wallets for things that must stay apart. |
 | Phone (everyday generation g) | The thief can act as your everyday key wherever it is registered, until replaced. | On the device, issue generation g+1 and sign, with each context's owner key, "the everyday key for this context is now ...". The companion sends these to each site. |
 | Device | Nothing, if the PIN holds. | New device, same seed. |
-| Seed | Everything under it. | See below. |
+| Seed | Everything under it. | The switch (section 8), if the switch pool comes from a second seed. |
 
 A stolen seed is the case Bitcoin has no answer to except "move first".  Here
-the second seed can be the answer, with no network:
-
-- When an address is registered, it also carries a commitment: the hash of
-  the owner key for the same context from a **recovery seed** that is never
-  used for anything else and is kept somewhere else.
-- A counterparty accepts a change of owner key only from the key matching that
-  commitment.
-- A thief with the main seed can sign as you until you act, but can never take
-  the address over: the only accepted successor is a key they do not have.
-
-The phone needs the recovery seed's watch-only key to make those commitments,
-which, like any watch-only key, reveals nothing usable.  This is KERI's
-pre-rotation, done per address so that commitments stay unlinkable.  It is
-where "one or two seed phrases" comes from.
+the second seed can be the answer, with no network, and it is the same
+mechanism that answers a broken curve: see the next section.
 
 
-## 8. What needs a network
+## 8. Quantum
+
+Two different problems, with different answers:
+
+- **Signatures can switch later.**  A forged signature only matters once a
+  forger exists, so it is enough that every address can move to a
+  post-quantum key the moment it is needed, without registering anew.  This is
+  QOP's idea, minus the consensus constraints: nothing here has to fit in a
+  block.
+- **Encryption cannot wait.**  Data recorded now can be opened later, so
+  locking is hybrid from the start (section 6).
+
+### The switch
+
+- **Switch pool.**  Each wallet has a pool of one-time hash-based keys, the
+  same construction as QOP's W (WOTS+C: 16 chains, w = 256, 128 bits, 4,080
+  hashes to make one key).  The pool comes from the **recovery seed** if you
+  keep one, otherwise from the main seed.  The device exports the hashes of
+  the pool's public keys, 32 bytes each, 4,096 at a time; they travel with
+  the watch-only key.
+- **At registration** the phone gives each counterparty, next to the owner
+  key, the next unused pool hash.  The hashes are unrelated random-looking
+  values, so they link nothing.
+- **To switch an address,** the device signs with that pool entry's one-time
+  key a single message fixed by the seed: "entry i now answers to `Q_i`",
+  where `Q_i` is an SLH-DSA (FIPS 205) public key derived from the same seed.
+  The counterparty checks it against the stored hash and from then on accepts
+  only SLH-DSA signatures from `Q_i`, including any later replacement of
+  everyday keys.
+- **No state.**  The one-time key only ever signs that one message, and the
+  signature is deterministic, so signing it again, after a restore or on a
+  second device, gives the same bytes.  This is the same reason QOP's dated
+  keys need no state.
+- **Recovery.**  The pool regenerates from the seed.  A counterparty can say
+  which hash it holds, and the device finds the entry.  No list is needed.
+
+Both halves stand on hash functions alone, like QOP's W: the one-time keys
+and SLH-DSA.  Why a one-time key in front of SLH-DSA rather than committing to
+SLH-DSA keys directly: making an SLH-DSA public key costs hundreds of
+thousands of hashes, a one-time key 4,080.  A pool of 4,096 is about 17
+million hashes, which a device can do; 4,096 SLH-DSA keys it could not.
+
+### One mechanism for two failures
+
+With the pool on a recovery seed kept somewhere else, the switch answers
+both a broken curve and a stolen main seed:
+
+- a thief with the main seed can sign as you until you act, but can never
+  take an address over, because the only accepted successor comes from a seed
+  they do not have;
+- a quantum attacker who can forge every secp256k1 signature gets the same
+  nothing, because the pool and `Q_i` are hash-based.
+
+With one seed only, the switch still covers the quantum case, not theft.
+The pool hash is KERI's pre-rotation idea, done per address so commitments
+stay unlinkable, with the successor post-quantum.
+
+Who decides when to switch: you, per address or all at once, and any
+counterparty may also refuse curve signatures from a date it chooses.
+Either way nothing is re-registered.
+
+
+## 9. What needs a network
 
 Bitcoin's network does three things: it puts events in one agreed order, tells
 everyone the current state, and makes invalid things simply not happen.  Most
@@ -184,14 +248,16 @@ of this design needs none of that:
 - **Signatures**: none to verify.
 - **Making addresses, watch-only keys, everyday keys**: none.
 - **Your own machines and agents**: none.  Your own code checks the key.
-- **Replacing a key** with a counterparty that registered you: none.  It
-  stored your owner key and your commitment, and checks against them.
+- **Replacing a key, or the quantum switch,** with a counterparty that
+  registered you: none.  It stored your owner key and your pool hash, and
+  checks against them.
 
 What is left needs an agreed order:
 
 - A counterparty who never saw your registration, shown a forged history.
 - A thief holding **both** seeds, racing you with conflicting successors.
-- "Was this signature made before the key was replaced?"
+- "Was this signature made before the key was replaced?", including, after a
+  quantum break, "was this curve signature made before forgers existed?"
 
 These are rare, and they are exactly what Bitcoin is uniquely good at.  A
 single-use seal (one Bitcoin output per wallet, spent once per change, each
@@ -199,18 +265,20 @@ spend committing to the new state) settles them for anyone who checks the
 chain.  It is a later, optional layer; nothing above depends on it.
 
 
-## 9. What the device does
+## 10. What the device does
 
 The whole device interface, version 0:
 
 | Request | Shows | Returns |
 |---|---|---|
-| watch-only key for wallet w | "Share watch-only key for wallet w?" | xpubs of `m/P'/w'/0'` and `m/P'/w'/1'` |
-| deposit-only key for wallet w | "Share deposit-only key for wallet w?" | xpub of `m/P'/w'/1'` |
-| recovery commitments, wallet w (recovery seed loaded) | same, for the recovery seed | xpub of the recovery seed's `m/P'/w'/0'` |
+| watch-only key for wallet w | "Share watch-only key for wallet w?" | xpubs of `m/P'/w'/0'` and `m/P'/w'/1'`; ML-KEM public key |
+| deposit-only key for wallet w | "Share deposit-only key for wallet w?" | xpub of `m/P'/w'/1'`; ML-KEM public key |
+| switch pool for wallet w, entries a to b (from the loaded seed) | wallet, range | hashes of the one-time public keys |
+| switch entry i | "Switch this address to its post-quantum key?" | one-time signature and `Q_i` |
+| sign post-quantum: entry i, message | as for owner signatures | SLH-DSA signature |
 | everyday key for wallet w, generation g | warning that this device can act as you; generation number | xprv of `m/P'/w'/2'/g'` |
 | sign as owner: wallet, context, message | context, message (full text, every page) | BIP340 signature, with anti-exfil |
-| open items: wallet, context, list of `E` | context, number of items | item keys `K` |
+| open items: wallet, context, list of `(E, C)` | context, number of items | item keys `K` |
 
 Anti-exfil (Connor's standard, BIP340 part) applies to every owner signature,
 so a dishonest device cannot leak the seed through nonces.  The text and
@@ -221,10 +289,11 @@ device can show it as "Replace everyday key for <context>" rather than as raw
 text.  That format is still to be written.
 
 
-## 10. Decided and open
+## 11. Decided and open
 
-Decided (Connor, 15 Dec): secp256k1, BIP32 tree, BIP39 seeds; one device,
-companion app separate from it.
+Decided (Connor, 15 Dec): secp256k1 by default, BIP32 tree, BIP39 seeds; a
+post-quantum switch built in from the start; one device, companion app
+separate from it, desktop first.
 
 Open, each with why it is open and the next step:
 
@@ -236,8 +305,18 @@ Open, each with why it is open and the next step:
 - **Replacement message format and how counterparties are told.**  Needed for
   section 7.  Next: write it once the tree is agreed.
 - **Recovery seed on the same device or a second one.**  Loading both seeds
-  on one device puts both at risk together.  Next: decide with the companion
-  design.
+  on one device puts both at risk together.  The recovery seed is only needed
+  twice: to export the switch pool, and to switch.  Next: decide with the
+  companion design.
+- **Post-quantum code on the device.**  The one-time keys reuse QOP's code.
+  SLH-DSA and ML-KEM need implementations: write our own from FIPS 203/205
+  and their test vectors, or take a proven one.  Next: measure on the ESP32
+  how long a pool of 4,096 takes and how long one SLH-DSA signature takes
+  (unmeasured; these decide the pool size and whether SLH-DSA's small or fast
+  parameter set fits).
+- **Unswitched signatures after a break.**  Old curve signatures become
+  forgeable once a quantum computer exists, so proving one predates the break
+  needs a timestamp (section 9).
 - **Companion app base.**  Surveyed 15 Dec.  Blockstream's app
   (`green_android`, GPL-3.0, Kotlin Multiplatform for Android, iOS and
   desktop) is about 110k lines, and nearly all the logic runs through its
@@ -247,11 +326,11 @@ Open, each with why it is open and the next step:
   lifted out on its own.  Proposal: a new, small companion built around that
   module, plus our existing Python host library for the desktop and tests.
   Unconfirmed: whether the module's USB transport covers iOS and desktop, or
-  only Android.  Next: Connor's call on platform first (phone or desktop).
+  only Android.  Desktop comes first (Connor, 15 Dec), on the Python library.
 - **Bitcoin seal layer.**  Optional, after everything above works.
 
 
-## 11. Related work
+## 12. Related work
 
 Arrived at independently; each supports a part of the design.
 
@@ -265,17 +344,20 @@ Arrived at independently; each supports a part of the design.
   ePrint 2022/084): BIP32-derived FIDO2 keys with global revocation that works
   with existing servers.
 - **KERI**: pre-rotation, committing to the digest of the next key; duplicity
-  as provable evidence of two histories (section 7).
-- **Single-use seals** (Peter Todd, 2016): section 8.
+  as provable evidence of two histories (sections 8 and 9).
+- **Single-use seals** (Peter Todd, 2016): section 9.
+- **QOP** (our own Bitcoin proposal): the one-time key construction and the
+  fixed-message trick that removes signing state.
 
 
-## 12. What changes in the prototype
+## 13. What changes in the prototype
 
 - Key derivation moves from the HMAC-separated root with hardened context
   words to the tree above (plain BIP32, purpose P).  Anyone with any BIP32
   implementation can then recover the keys from the seed.
 - Signing becomes "sign as owner" under the tree; anti-exfil and the screens
   stay.
-- New: export of watch-only and everyday keys, opening items.
+- New: export of watch-only and everyday keys, opening items, the switch
+  pool, and the post-quantum primitives (WOTS+C, SLH-DSA, ML-KEM).
 - Removed for good: intents, grants, caveats, verifier, agents, seal chain
   (history in commit `c16bdc61`).
