@@ -24,6 +24,7 @@
 #define AUTH_PURPOSE 75698983u
 #define AUTH_BRANCH_OWNER 0u
 #define AUTH_BRANCH_EVERYDAY 1u
+#define AUTH_BRANCH_HASH 2u // owner hash keys: m/P'/w'/2'/c0'/c1'/c2'/c3'
 
 // Domain-separation strings.  Changing any of these changes every key and
 // signature: they carry a version so a later format can live beside this one.
@@ -37,6 +38,7 @@
 
 #define AUTH_OWNER_PATH_LEN 7
 #define AUTH_EVERYDAY_PATH_LEN 8
+#define AUTH_HASH_PATH_LEN 7
 #define AUTH_PUBKEY_LEN 32
 #define AUTH_SIG_LEN 64
 #define AUTH_HASH_LEN 32
@@ -77,5 +79,10 @@ bool authority_signer_commit(uint32_t wallet, const char* context, size_t contex
 bool authority_sign(uint32_t wallet, const char* context, size_t context_len, const uint8_t hash[AUTH_HASH_LEN],
     const uint8_t host_commitment[AUTH_COMMITMENT_LEN], const uint8_t host_entropy[AUTH_ENTROPY_LEN],
     uint8_t sig[AUTH_SIG_LEN]);
+
+// The owner's hash-based key for (wallet, context): the quantum path.
+// Caller must SENSITIVE_PUSH the key.
+#include "authority_hashsig.h"
+bool authority_owner_hashkey(uint32_t wallet, const char* context, size_t context_len, auth_hs_key_t* key);
 
 #endif /* AUTHORITY_H_ */

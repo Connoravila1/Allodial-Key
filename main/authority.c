@@ -122,6 +122,29 @@ static bool owner_privkey(const uint32_t wallet, const char* context, const size
     return ok;
 }
 
+bool authority_owner_hashkey(
+    const uint32_t wallet, const char* context, const size_t context_len, auth_hs_key_t* key)
+{
+    JADE_ASSERT(wallet <= AUTH_INDEX_MAX);
+    JADE_ASSERT(key);
+    uint32_t path[AUTH_HASH_PATH_LEN];
+    path[0] = AUTH_PURPOSE | BIP32_INITIAL_HARDENED_CHILD;
+    path[1] = wallet | BIP32_INITIAL_HARDENED_CHILD;
+    path[2] = AUTH_BRANCH_HASH | BIP32_INITIAL_HARDENED_CHILD;
+    authority_context_words(context, context_len, path + 3);
+    for (size_t i = 3; i < AUTH_HASH_PATH_LEN; ++i) {
+        path[i] |= BIP32_INITIAL_HARDENED_CHILD;
+    }
+    struct ext_key derived;
+    SENSITIVE_PUSH(&derived, sizeof(derived));
+    const bool ok = derive_from_master(path, AUTH_HASH_PATH_LEN, &derived);
+    if (ok) {
+        auth_hs_key(derived.priv_key + 1, key);
+    }
+    SENSITIVE_POP(&derived);
+    return ok;
+}
+
 static bool xonly_from_privkey(const uint8_t privkey[32], uint8_t pubkey[AUTH_PUBKEY_LEN])
 {
     const secp256k1_context* const ctx = wally_get_secp_context();

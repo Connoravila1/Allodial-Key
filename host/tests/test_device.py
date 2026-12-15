@@ -17,9 +17,11 @@ import random
 import unittest
 
 from authority import keys as K
+from authority import hashsig as hs
 from authority import screen
-from authority.device import Device, DeviceError
-from authority.message import MessageError, context_valid, message_hash, message_valid, verify, verify_replace
+from authority.device import Device, DeviceError, OwnerSignature
+from authority.message import (MessageError, context_valid, message_hash, message_valid, verify, verify_owner_message,
+                               verify_owner_replace, verify_replace)
 from authority.secp import ae_host_commit, ae_host_verify, ae_sign, ae_signer_commit, schnorr_sign, xonly_pubkey
 
 MNEMONIC = 'abandon ' * 11 + 'about'
@@ -72,26 +74,36 @@ class DeviceTests(unittest.TestCase):
         self.alive()
         return cm.exception
 
-    def exchange(self, method, params, seckey, expect_id, rho):
-        """Run the two-step anti-exfil exchange with chosen entropy and check
-        every byte against the reference."""
+    def exchange(self, method, params, wallet, context, expect_id, rho):
+        """Run the anti-exfil exchange with chosen entropy and check every
+        byte of both signatures against the reference."""
+        seckey = K.owner_seckey(SEED, wallet, context)
+        hkey = K.owner_hash_key(SEED, wallet, context)
         pk = xonly_pubkey(seckey)
-        reply = self.dev.call(method, dict(params, ae_host_commitment=ae_host_commit(rho)))
+        hc = ae_host_commit(rho)
+        reply = self.dev.call(method, dict(params, ae_host_commitment=hc))
         self.assertEqual(reply['id'], expect_id)
         self.assertEqual(reply['pubkey'], pk)
-        self.assertEqual(reply['signer_commitment'], ae_signer_commit(expect_id, seckey, ae_host_commit(rho)))
-        sig = self.dev.call('authority_signature', {'ae_host_entropy': rho})
-        self.assertEqual(sig, ae_sign(expect_id, seckey, rho))
-        self.assertTrue(ae_host_verify(expect_id, pk, sig, rho, reply['signer_commitment']))
-        return reply, sig
+        self.assertEqual(reply['hash_pubkey'], hkey.public)
+        self.assertEqual(reply['signer_commitment'], ae_signer_commit(expect_id, seckey, hc))
+        self.assertEqual(reply['hash_rdev'], hs.device_part(hkey, expect_id, hc))
+        r = self.dev.call('authority_signature', {'ae_host_entropy': rho})
+        self.assertEqual(r['signature'], ae_sign(expect_id, seckey, rho))
+        self.assertTrue(ae_host_verify(expect_id, pk, r['signature'], rho, reply['signer_commitment']))
+        hsig = b''.join(self.dev.call('authority_hash_signature', {'part': i})
+                        for i in range(r['hash_signature_parts']))
+        self.assertEqual(hsig, hs.sign(hkey, expect_id, hs.randomizer(reply['hash_rdev'], rho)))
+        self.assertTrue(hs.verify(hkey.public, expect_id, hsig))
+        return reply, OwnerSignature(r['signature'], hsig)
 
     def sign_exact(self, context, message, rho, wallet=0):
         params = {'context': context, 'message': message}
         if wallet:
             params['wallet'] = wallet
-        _, sig = self.exchange('authority_sign', params, K.owner_seckey(SEED, wallet, context),
-                               message_hash(context, message), rho)
-        self.assertTrue(verify(K.owner_pubkey(SEED, wallet, context), context, message, sig))
+        _, sig = self.exchange('authority_sign', params, wallet, context, message_hash(context, message), rho)
+        self.assertTrue(verify_owner_message(K.owner_pubkey(SEED, wallet, context),
+                                             K.owner_hash_key(SEED, wallet, context).public,
+                                             context, message, *sig))
         return sig
 
     # -- the tree ----------------------------------------------------------
@@ -107,8 +119,9 @@ class DeviceTests(unittest.TestCase):
             cc, pk = self.dev.get_watchonly(w)
             for ctx in ['bank.example', 'a', 'x' * 64, 'ssh://me@host', 'agent:homelab/1']:
                 with self.subTest(wallet=w, ctx=ctx):
-                    dev = self.dev.get_pubkey(ctx, w)
+                    dev, hpk = self.dev.get_owner_keys(ctx, w)
                     self.assertEqual(dev, K.owner_pubkey(SEED, w, ctx))
+                    self.assertEqual(hpk, K.owner_hash_key(SEED, w, ctx).public)
                     self.assertEqual(dev, K.owner_pubkey_from_watchonly(cc, pk, ctx))
 
     def test_wallets_are_separate(self):
@@ -150,10 +163,16 @@ class DeviceTests(unittest.TestCase):
     def test_client_sign(self):
         cc, pk = self.dev.get_watchonly(0)
         owner = K.owner_pubkey_from_watchonly(cc, pk, 'client.example')
-        sig = self.dev.sign('client.example', 'Hello from the client', expect_pubkey=owner)
-        self.assertTrue(verify(owner, 'client.example', 'Hello from the client', sig))
-        self.assertFalse(verify(owner, 'client.example', 'Hello from the client!', sig))
-        self.assertFalse(verify(owner, 'other.example', 'Hello from the client', sig))
+        _, hpk = self.dev.get_owner_keys('client.example')
+        sig = self.dev.sign('client.example', 'Hello from the client', expect_pubkey=owner, expect_hash_pubkey=hpk)
+        self.assertTrue(verify_owner_message(owner, hpk, 'client.example', 'Hello from the client', *sig))
+        self.assertFalse(verify_owner_message(owner, hpk, 'client.example', 'Hello from the client!', *sig))
+        self.assertFalse(verify_owner_message(owner, hpk, 'other.example', 'Hello from the client', *sig))
+        # each half alone is not enough
+        self.assertFalse(verify_owner_message(owner, hpk, 'client.example', 'Hello from the client',
+                                              sig.sig, bytes(len(sig.hash_sig))))
+        self.assertFalse(verify_owner_message(owner, hpk, 'client.example', 'Hello from the client',
+                                              bytes(64), sig.hash_sig))
 
     # -- surviving a leak ------------------------------------------------------
 
@@ -165,11 +184,12 @@ class DeviceTests(unittest.TestCase):
                 params = {'context': ctx, 'generation': g}
                 if w:
                     params['wallet'] = w
-                reply, sig = self.exchange('authority_replace', params, K.owner_seckey(SEED, w, ctx),
-                                           K.replace_hash(ctx, g, new), os.urandom(32))
+                reply, sig = self.exchange('authority_replace', params, w, ctx, K.replace_hash(ctx, g, new),
+                                           os.urandom(32))
                 self.assertEqual(reply['everyday_pubkey'], new)
-                self.assertTrue(verify_replace(K.owner_pubkey(SEED, w, ctx), ctx, g, new, sig))
-                self.assertFalse(verify_replace(K.owner_pubkey(SEED, w, ctx), ctx, g + 1 if g < MAXI else 0, new, sig))
+                opk, hpk = K.owner_pubkey(SEED, w, ctx), K.owner_hash_key(SEED, w, ctx).public
+                self.assertTrue(verify_owner_replace(opk, hpk, ctx, g, new, *sig))
+                self.assertFalse(verify_owner_replace(opk, hpk, ctx, g + 1 if g < MAXI else 0, new, *sig))
 
     def test_leak_story(self):
         """A computer gets generation 0, signs day to day, leaks; the device
@@ -178,6 +198,7 @@ class DeviceTests(unittest.TestCase):
         ctx = 'shop.example'
         cc, pk = self.dev.get_watchonly(0)
         owner = K.owner_pubkey_from_watchonly(cc, pk, ctx)  # what the verifier stores at sign-up
+        _, owner_hash = self.dev.get_owner_keys(ctx)        # ...with the owner's hash-based key
         bcc, bk = self.dev.get_everyday(0)
         old_sk = K.everyday_seckey_from_branch(bcc, bk, ctx)
         old_pk = xonly_pubkey(old_sk)
@@ -185,8 +206,8 @@ class DeviceTests(unittest.TestCase):
         msg = 'Log in at 09:00'
         self.assertTrue(verify(current, ctx, msg, schnorr_sign(message_hash(ctx, msg), old_sk, os.urandom(32))))
 
-        new_pk, rsig = self.dev.replace(ctx, 1, expect_pubkey=owner)
-        self.assertTrue(verify_replace(owner, ctx, 1, new_pk, rsig))
+        new_pk, rsig = self.dev.replace(ctx, 1, expect_pubkey=owner, expect_hash_pubkey=owner_hash)
+        self.assertTrue(verify_owner_replace(owner, owner_hash, ctx, 1, new_pk, *rsig))
         current = new_pk
         self.assertFalse(verify(current, ctx, msg, schnorr_sign(message_hash(ctx, msg), old_sk, os.urandom(32))))
         ncc, nk = self.dev.get_everyday(1)
@@ -195,7 +216,7 @@ class DeviceTests(unittest.TestCase):
         self.assertTrue(verify(current, ctx, msg, schnorr_sign(message_hash(ctx, msg), new_sk, os.urandom(32))))
         # The leaked branch cannot forge the replacement: only the owner key can
         forged = schnorr_sign(K.replace_hash(ctx, 2, old_pk), old_sk, os.urandom(32))
-        self.assertFalse(verify_replace(owner, ctx, 2, old_pk, forged))
+        self.assertFalse(verify_owner_replace(owner, owner_hash, ctx, 2, old_pk, forged, bytes(hs.SIG_LEN)))
 
     # -- refusals --------------------------------------------------------------
 
@@ -278,6 +299,19 @@ class DeviceTests(unittest.TestCase):
     def test_unexpected_second_message(self):
         self.dev.call('authority_replace', {'context': 'a', 'generation': 1,
                                             'ae_host_commitment': ae_host_commit(os.urandom(32))})
+        self.rpc_error('get_version_info', None, PROTOCOL_ERROR)
+
+    def test_hash_signature_parts_in_order(self):
+        for bad in [{'part': 1}, {'part': -1}, {'part': 'zero'}, {}]:
+            with self.subTest(bad=bad):
+                rho = os.urandom(32)
+                self.dev.call('authority_sign', {'context': 'a', 'message': 'x', 'ae_host_commitment': ae_host_commit(rho)})
+                self.dev.call('authority_signature', {'ae_host_entropy': rho})
+                self.rpc_error('authority_hash_signature', bad, BAD_PARAMETERS)
+        rho = os.urandom(32)
+        self.dev.call('authority_sign', {'context': 'a', 'message': 'x', 'ae_host_commitment': ae_host_commit(rho)})
+        self.dev.call('authority_signature', {'ae_host_entropy': rho})
+        self.dev.call('authority_hash_signature', {'part': 0})
         self.rpc_error('get_version_info', None, PROTOCOL_ERROR)
 
     def test_signature_without_sign(self):

@@ -63,3 +63,31 @@ def verify_replace(owner_pubkey: bytes, context: str, generation: int, everyday_
     except ValueError:
         return False
     return context_valid(context) and schnorr_verify(h, owner_pubkey, sig)
+
+
+def verify_owner(pubkey: bytes, hash_pubkey: bytes, msg_hash: bytes, sig: bytes, hash_sig: bytes) -> bool:
+    """What a recognizer checks for any owner action: both signatures over
+    the same hash.  The hash-based one never rests on the curve, so an owner
+    action can't be forged even if secp256k1 falls before the recognizer
+    stops trusting it."""
+    from . import hashsig
+    return schnorr_verify(msg_hash, pubkey, sig) and hashsig.verify(hash_pubkey, msg_hash, hash_sig)
+
+
+def verify_owner_message(pubkey: bytes, hash_pubkey: bytes, context: str, message: str, sig: bytes,
+                         hash_sig: bytes) -> bool:
+    try:
+        h = message_hash(context, message)
+    except MessageError:
+        return False
+    return verify_owner(pubkey, hash_pubkey, h, sig, hash_sig)
+
+
+def verify_owner_replace(pubkey: bytes, hash_pubkey: bytes, context: str, generation: int, everyday_pubkey: bytes,
+                         sig: bytes, hash_sig: bytes) -> bool:
+    from .keys import replace_hash
+    try:
+        h = replace_hash(context, generation, everyday_pubkey)
+    except ValueError:
+        return False
+    return context_valid(context) and verify_owner(pubkey, hash_pubkey, h, sig, hash_sig)

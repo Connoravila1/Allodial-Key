@@ -9,4 +9,5 @@ CFLAGS="-std=c11 -Wall -Wextra -Werror -Wshadow -Wformat=2 -g -O1 -fno-omit-fram
 for t in message_cli fuzz_message; do
     gcc $CFLAGS "$HERE/$t.c" "$MAIN/authority_message.c" "$MAIN/authority_pages.c" -o "$OUT/$t"
 done
+gcc $CFLAGS "$HERE/hashsig_cli.c" "$MAIN/authority_hashsig.c" -o "$OUT/hashsig_cli"
 echo "built in $OUT"

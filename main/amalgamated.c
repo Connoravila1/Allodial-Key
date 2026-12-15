@@ -25,6 +25,7 @@ void __wrap_abort(void);
 #include "../components/libwally-core/upstream/src/amalgamation/combined.c"
 
 #include "./aes.c"
+#include "./authority_hashsig.c"
 #include "./authority.c"
 #include "./authority_message.c"
 #include "./authority_pages.c"

@@ -114,6 +114,8 @@ void build_version_info_reply(const void* ctx, CborEncoder* container);
 void client_data_request_reply(const void* ctx, CborEncoder* container);
 void authority_commit_reply(const void* ctx, CborEncoder* container);
 void authority_branch_reply(const void* ctx, CborEncoder* container);
+void authority_owner_keys_reply(const void* ctx, CborEncoder* container);
+void authority_signature_reply(const void* ctx, CborEncoder* container);
 #ifdef CONFIG_LIBJADE
 void build_display_size_reply(const void* ctx, CborEncoder* container);
 #endif
@@ -122,7 +124,8 @@ static bool reply_fn_is_allowed(const cbor_encoder_fn_t fn)
 {
     return fn == cbor_result_boolean_cb || fn == cbor_result_bytes_cb || fn == cbor_result_string_cb
         || fn == cbor_result_uint64_cb || fn == build_version_info_reply || fn == client_data_request_reply
-        || fn == authority_commit_reply || fn == authority_branch_reply
+        || fn == authority_commit_reply || fn == authority_branch_reply || fn == authority_owner_keys_reply
+        || fn == authority_signature_reply
 #ifdef CONFIG_LIBJADE
         || fn == build_display_size_reply
 #endif

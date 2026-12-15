@@ -24,7 +24,7 @@ HARDENED = 0x80000000
 INDEX_MAX = HARDENED - 1  # wallets and generations: 0 .. 2^31 - 1
 CONTEXT_TAG = 'authority/v0/context'
 REPLACE_TAG = 'authority/v0/replace'
-OWNER, EVERYDAY = 0, 1
+OWNER, EVERYDAY, HASH = 0, 1, 2   # HASH: owner hash-based keys, m/P'/w'/2'/c0'/c1'/c2'/c3'
 
 
 def bip39_seed(mnemonic: str, passphrase: str = '') -> bytes:
@@ -95,6 +95,11 @@ def everyday_subpath(context: str):
     return [w | HARDENED for w in context_words(context)]
 
 
+def hash_key_path(wallet: int, context: str):
+    return [PURPOSE | HARDENED, _index(wallet, 'wallet') | HARDENED, HASH | HARDENED] + \
+        [w | HARDENED for w in context_words(context)]
+
+
 def derive(seed: bytes, path):
     """(private key int, chain code) at path."""
     k, c = master_key(seed)
@@ -111,6 +116,14 @@ def owner_seckey(seed: bytes, wallet: int, context: str) -> bytes:
 
 def owner_pubkey(seed: bytes, wallet: int, context: str) -> bytes:
     return xonly_pubkey(owner_seckey(seed, wallet, context))
+
+
+def owner_hash_key(seed: bytes, wallet: int, context: str):
+    """The owner's hash-based key for a context (hashsig.Key).  Hardened all
+    the way down: nothing public, the watch-only key included, says anything
+    about it."""
+    from . import hashsig
+    return hashsig.Key(derive(seed, hash_key_path(wallet, context))[0].to_bytes(32, 'big'))
 
 
 def watchonly_key(seed: bytes, wallet: int):

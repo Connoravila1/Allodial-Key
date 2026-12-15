@@ -35,7 +35,7 @@ import sys
 from . import keys as K
 from . import screen
 from .device import Device, DeviceError
-from .message import MessageError, check, message_hash, verify, verify_replace
+from .message import MessageError, check, message_hash, verify, verify_owner_message, verify_owner_replace
 from .secp import schnorr_sign, xonly_pubkey
 
 TEST_MNEMONIC = 'abandon ' * 11 + 'about'
@@ -70,6 +70,13 @@ class Home:
         fd = os.open(self._file(name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if secret else 0o644)
         with os.fdopen(fd, 'w') as f:
             json.dump(data, f, indent=1)
+
+    def save_bytes(self, name: str, data: bytes) -> str:
+        os.makedirs(self.path, mode=0o700, exist_ok=True)
+        fd = os.open(self._file(name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        return self._file(name)
 
     def load(self, name: str) -> dict:
         try:
@@ -113,8 +120,11 @@ def main(argv=None):
     s = sub.add_parser('verify')
     for f in ('pubkey', 'context', 'message', 'sig'):
         s.add_argument(f)
+    s = sub.add_parser('verify-owner')
+    for f in ('owner', 'hashkey', 'context', 'message', 'sig', 'hashsig_file'):
+        s.add_argument(f)
     s = sub.add_parser('verify-replace')
-    for f in ('owner', 'context', 'generation', 'newkey', 'sig'):
+    for f in ('owner', 'hashkey', 'context', 'generation', 'newkey', 'sig', 'hashsig_file'):
         s.add_argument(f)
     a = p.parse_args(argv)
     home, w = Home(a.home), a.wallet
@@ -125,9 +135,18 @@ def main(argv=None):
             ok = verify(bytes.fromhex(a.pubkey), a.context, a.message, bytes.fromhex(a.sig))
             print('valid' if ok else 'INVALID')
             return 0 if ok else 1
+        if a.cmd == 'verify-owner':
+            with open(a.hashsig_file, 'rb') as f:
+                hsig = f.read()
+            ok = verify_owner_message(bytes.fromhex(a.owner), bytes.fromhex(a.hashkey), a.context, a.message,
+                                      bytes.fromhex(a.sig), hsig)
+            print('valid' if ok else 'INVALID')
+            return 0 if ok else 1
         if a.cmd == 'verify-replace':
-            ok = verify_replace(bytes.fromhex(a.owner), a.context, int(a.generation), bytes.fromhex(a.newkey),
-                                bytes.fromhex(a.sig))
+            with open(a.hashsig_file, 'rb') as f:
+                hsig = f.read()
+            ok = verify_owner_replace(bytes.fromhex(a.owner), bytes.fromhex(a.hashkey), a.context,
+                                      int(a.generation), bytes.fromhex(a.newkey), bytes.fromhex(a.sig), hsig)
             print('valid' if ok else 'INVALID')
             return 0 if ok else 1
         if a.cmd == 'address':
@@ -174,7 +193,9 @@ def main(argv=None):
                 print(f'kept in {home.path}: everyday branch of wallet {w}, generation {a.generation}')
             elif a.cmd == 'pubkey':
                 show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context))
-                print(dev.get_pubkey(a.context, w).hex())
+                pk, hpk = dev.get_owner_keys(a.context, w)
+                print(f'owner     {pk.hex()}')
+                print(f'hash key  {hpk.hex()}')
             elif a.cmd == 'sign':
                 check(a.context, a.message)
                 show(screen.pages(screen.SIGN, wallet=w, context=a.context, message=a.message,
@@ -183,8 +204,10 @@ def main(argv=None):
                 if os.path.exists(home._file(f'watchonly-{w}.json')):
                     expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
                 sig = dev.sign(a.context, a.message, w, expect_pubkey=expect)
-                print(f'signature {sig.hex()}  (anti-exfil checked'
+                out = home.save_bytes('owner-signature.hashsig', sig.hash_sig)
+                print(f'signature {sig.sig.hex()}  (anti-exfil checked'
                       f'{", owner key matches the watch-only key" if expect else ""})')
+                print(f'hash signature ({len(sig.hash_sig)} bytes, checked) in {out}')
             elif a.cmd == 'replace':
                 expect = None
                 if os.path.exists(home._file(f'watchonly-{w}.json')):
@@ -193,8 +216,10 @@ def main(argv=None):
                                   hash32=b'\0' * 4) or [])
                 print('(the ID is the replacement\'s hash; the device computes it)')
                 new, sig = dev.replace(a.context, a.generation, w, expect_pubkey=expect)
+                out = home.save_bytes('replace-signature.hashsig', sig.hash_sig)
                 print(f'new everyday key {new.hex()}  (generation {a.generation})')
-                print(f'signature        {sig.hex()}  (anti-exfil checked)')
+                print(f'signature        {sig.sig.hex()}  (anti-exfil checked)')
+                print(f'hash signature   ({len(sig.hash_sig)} bytes, checked) in {out}')
     except (DeviceError, MessageError, ValueError) as e:
         print(f'refused: {e}')
         return 1

@@ -91,6 +91,25 @@ static bool approve(jade_process_t* process, const auth_request_t* req)
     return true;
 }
 
+// {pubkey, hash_pubkey}
+typedef struct {
+    uint8_t pubkey[AUTH_PUBKEY_LEN];
+    uint8_t hash_pubkey[AUTH_HS_PK_LEN];
+} owner_keys_reply_t;
+
+void authority_owner_keys_reply(const void* ctx, CborEncoder* container)
+{
+    JADE_ASSERT(ctx);
+    const owner_keys_reply_t* const r = (const owner_keys_reply_t*)ctx;
+    CborEncoder map;
+    CborError cberr = cbor_encoder_create_map(container, &map, 2);
+    JADE_ASSERT(cberr == CborNoError);
+    add_bytes_to_map(&map, "pubkey", r->pubkey, sizeof(r->pubkey));
+    add_bytes_to_map(&map, "hash_pubkey", r->hash_pubkey, sizeof(r->hash_pubkey));
+    cberr = cbor_encoder_close_container(container, &map);
+    JADE_ASSERT(cberr == CborNoError);
+}
+
 void authority_get_pubkey_process(void* process_ptr)
 {
     JADE_LOGI("Starting: %d", xPortGetFreeHeapSize());
@@ -112,12 +131,23 @@ void authority_get_pubkey_process(void* process_ptr)
         goto cleanup;
     }
 
-    uint8_t pubkey[AUTH_PUBKEY_LEN];
-    if (!authority_owner_pubkey(wallet, context, context_len, pubkey)) {
+    // The owner key is a pair: the curve key, and the hash-based key the
+    // recognizer also stores, so that owner signatures never rest on the curve alone
+    owner_keys_reply_t reply;
+    auth_hs_key_t hkey;
+    SENSITIVE_PUSH(&hkey, sizeof(hkey));
+    const bool ok = authority_owner_pubkey(wallet, context, context_len, reply.pubkey)
+        && authority_owner_hashkey(wallet, context, context_len, &hkey);
+    if (ok) {
+        auth_hs_public(&hkey, reply.hash_pubkey);
+    }
+    SENSITIVE_POP(&hkey);
+    if (!ok) {
         jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Failed to derive key");
         goto cleanup;
     }
-    jade_process_reply_to_message_bytes(&process->ctx, pubkey, sizeof(pubkey));
+    uint8_t buf[128];
+    jade_process_reply_to_message_result(&process->ctx, buf, sizeof(buf), &reply, authority_owner_keys_reply);
     JADE_LOGI("Success");
 
 cleanup:
@@ -218,6 +248,8 @@ typedef struct {
     uint8_t signer_commitment[AUTH_SIGNER_COMMITMENT_LEN];
     uint8_t pubkey[AUTH_PUBKEY_LEN];
     uint8_t id[AUTH_HASH_LEN];
+    uint8_t hash_rdev[AUTH_HS_N];
+    uint8_t hash_pubkey[AUTH_HS_PK_LEN];
     bool has_everyday;
     uint8_t everyday_pubkey[AUTH_PUBKEY_LEN];
 } commit_reply_t;
@@ -228,9 +260,11 @@ void authority_commit_reply(const void* ctx, CborEncoder* container)
     const commit_reply_t* const r = (const commit_reply_t*)ctx;
 
     CborEncoder map;
-    CborError cberr = cbor_encoder_create_map(container, &map, r->has_everyday ? 4 : 3);
+    CborError cberr = cbor_encoder_create_map(container, &map, r->has_everyday ? 6 : 5);
     JADE_ASSERT(cberr == CborNoError);
     add_bytes_to_map(&map, "signer_commitment", r->signer_commitment, sizeof(r->signer_commitment));
+    add_bytes_to_map(&map, "hash_rdev", r->hash_rdev, sizeof(r->hash_rdev));
+    add_bytes_to_map(&map, "hash_pubkey", r->hash_pubkey, sizeof(r->hash_pubkey));
     add_bytes_to_map(&map, "pubkey", r->pubkey, sizeof(r->pubkey));
     add_bytes_to_map(&map, "id", r->id, sizeof(r->id));
     if (r->has_everyday) {
@@ -240,44 +274,102 @@ void authority_commit_reply(const void* ctx, CborEncoder* container)
     JADE_ASSERT(cberr == CborNoError);
 }
 
-// Anti-exfil signature of reply->id with the owner key for (wallet, context),
-// after the request has been approved: commit, wait for the host's entropy, sign.
+#define HASH_SIG_PART_LEN 2048
+#define HASH_SIG_PARTS ((AUTH_HS_SIG_LEN + HASH_SIG_PART_LEN - 1) / HASH_SIG_PART_LEN)
+
+// {signature, hash_signature_parts}
+typedef struct {
+    uint8_t signature[AUTH_SIG_LEN];
+} signature_reply_t;
+
+void authority_signature_reply(const void* ctx, CborEncoder* container)
+{
+    JADE_ASSERT(ctx);
+    const signature_reply_t* const r = (const signature_reply_t*)ctx;
+    CborEncoder map;
+    CborError cberr = cbor_encoder_create_map(container, &map, 2);
+    JADE_ASSERT(cberr == CborNoError);
+    add_bytes_to_map(&map, "signature", r->signature, sizeof(r->signature));
+    add_uint_to_map(&map, "hash_signature_parts", HASH_SIG_PARTS);
+    cberr = cbor_encoder_close_container(container, &map);
+    JADE_ASSERT(cberr == CborNoError);
+}
+
+// Owner signature on reply->id, after the request has been approved.  Two
+// signatures on the same id: BIP340 with anti-exfil, and the hash-based one,
+// whose randomizer mixes the device's part (sent with the commitment) with
+// the host's entropy, so neither side can steer it and the rest of it is
+// fully determined.  The hash signature is too large for one reply and goes
+// out in parts, each asked for in order.
 static void owner_signature(jade_process_t* process, const uint32_t wallet, const char* context,
     const size_t context_len, const uint8_t host_commitment[AUTH_COMMITMENT_LEN], commit_reply_t* reply)
 {
+    uint8_t* hsig = NULL;
+    auth_hs_key_t hkey;
+    SENSITIVE_PUSH(&hkey, sizeof(hkey));
     if (!authority_owner_pubkey(wallet, context, context_len, reply->pubkey)
+        || !authority_owner_hashkey(wallet, context, context_len, &hkey)
         || !authority_signer_commit(
             wallet, context, context_len, reply->id, host_commitment, reply->signer_commitment)) {
         jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Failed to commit");
-        return;
+        goto cleanup;
     }
-    uint8_t buf[256];
+    auth_hs_device_part(&hkey, reply->id, sizeof(reply->id), host_commitment, reply->hash_rdev);
+    auth_hs_public(&hkey, reply->hash_pubkey);
+    uint8_t buf[320];
     jade_process_reply_to_message_result(&process->ctx, buf, sizeof(buf), reply, authority_commit_reply);
 
     // Second message: the host reveals its entropy
     jade_process_load_in_message(process, true);
     if (!IS_CURRENT_MESSAGE(process, "authority_signature")) {
         jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR, "Expecting 'authority_signature'");
-        return;
+        goto cleanup;
     }
     GET_MSG_PARAMS(process);
     uint8_t host_entropy[AUTH_ENTROPY_LEN];
     if (!rpc_get_n_bytes("ae_host_entropy", &params, sizeof(host_entropy), host_entropy)) {
         jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid ae_host_entropy");
-        return;
+        goto cleanup;
     }
-    uint8_t sig[AUTH_SIG_LEN];
-    if (!authority_sign(wallet, context, context_len, reply->id, host_commitment, host_entropy, sig)) {
+    signature_reply_t sreply;
+    if (!authority_sign(wallet, context, context_len, reply->id, host_commitment, host_entropy, sreply.signature)) {
         // Almost always a host error (entropy not matching its commitment);
         // the device's own checks on the signature also end here
         jade_process_reject_message(
             process, CBOR_RPC_BAD_PARAMETERS, "Entropy does not match commitment, or signature check failed");
-        return;
+        goto cleanup;
     }
-    jade_process_reply_to_message_bytes(&process->ctx, sig, sizeof(sig));
+    uint8_t r[AUTH_HS_N];
+    auth_hs_randomizer(reply->hash_rdev, host_entropy, r);
+    hsig = JADE_MALLOC(AUTH_HS_SIG_LEN);
+    auth_hs_sign(&hkey, reply->id, sizeof(reply->id), r, hsig);
+    if (!auth_hs_verify(reply->hash_pubkey, reply->id, sizeof(reply->id), hsig, AUTH_HS_SIG_LEN)) {
+        jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Hash signature check failed");
+        goto cleanup;
+    }
+    jade_process_reply_to_message_result(&process->ctx, buf, sizeof(buf), &sreply, authority_signature_reply);
+
+    for (size_t part = 0; part < HASH_SIG_PARTS; ++part) {
+        jade_process_load_in_message(process, true);
+        if (!IS_CURRENT_MESSAGE(process, "authority_hash_signature")) {
+            jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR, "Expecting 'authority_hash_signature'");
+            goto cleanup;
+        }
+        GET_MSG_PARAMS(process);
+        uint32_t asked = UINT32_MAX;
+        if (!rpc_get_uint32("part", &params, &asked) || asked != part) {
+            jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Parts are sent in order");
+            goto cleanup;
+        }
+        const size_t off = part * HASH_SIG_PART_LEN;
+        const size_t len = (AUTH_HS_SIG_LEN - off < HASH_SIG_PART_LEN) ? AUTH_HS_SIG_LEN - off : HASH_SIG_PART_LEN;
+        jade_process_reply_to_message_bytes(&process->ctx, hsig + off, len);
+    }
     JADE_LOGI("Success");
+
 cleanup:
-    return;
+    free(hsig);
+    SENSITIVE_POP(&hkey);
 }
 
 void authority_sign_process(void* process_ptr)
