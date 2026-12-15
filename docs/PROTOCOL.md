@@ -1,0 +1,172 @@
+# Recognizer protocol, version 0
+
+What a recognizer (a site, a program, a person) does to let someone sign up,
+sign in and manage their account with keys alone: no email, no password, no
+reset.  The keys and signatures come from [DESIGN.md](DESIGN.md); the reasons
+are in [PROJECT.md](PROJECT.md).  Version 0 is for testing: it can change
+freely until something real depends on it.
+
+
+## 1. Rules
+
+1. **The recognizer verifies everything itself,** from its own record.  It
+   asks no one.
+2. **It stores public data only.**  Nothing in its record can sign or log in
+   as anyone (section 7).
+3. **Every owner action is a statement a person reads.**  The device shows
+   the exact text before signing; the recognizer rebuilds the same text and
+   checks the signature against it.  Nothing is signed that was not shown.
+   The one exception is the replacement, whose fields the device shows
+   (DESIGN.md section 7).
+4. **Owner actions need both owner signatures,** BIP340 and hash-based, over
+   the same hash, always.  Everyday actions need one everyday signature, until
+   the recognizer's curve cutoff (section 6).
+5. **Nothing is replayable.**  Sign-up and sign-in answer a fresh challenge;
+   everything else carries a number that must grow.
+
+
+## 2. Names and values
+
+- **Context:** the recognizer's own name, by the context rules (1 to 64
+  characters, `a-z 0-9 . _ : / @ -`); for a website, its domain.  The
+  holder's software must check that the context matches where it is
+  connecting before asking the device for anything, since the context is what
+  the person approves.
+- **Account:** identified by the owner's curve key (32 bytes, hex).  The
+  recognizer learns nothing else about the holder: not the wallet, not other
+  contexts.
+- **Challenge:** 16 random bytes from the recognizer, single use, valid for
+  five minutes.
+- **Statement:** a message by the message rules (printable ASCII, 1 to 512
+  characters, no space at either end, no two together), signed as
+  `TH("authority/v0/message", len(context) || context || statement)`.
+- Hex is lowercase.  Numbers are decimal, without leading zeros.
+
+
+## 3. Sign-up
+
+1. The recognizer sends its context and a challenge.
+2. The holder's computer builds the statement
+
+   `sign up everyday <everyday key> generation <g> challenge <challenge>`
+
+   and has the device sign it with the owner key for that context: the two
+   owner signatures, plus the owner key pair.  The device shows the context
+   and the statement.
+3. The recognizer checks the challenge, that no account exists for this
+   owner key, and both signatures.  It stores the owner key pair, the
+   everyday key and its generation.
+
+That is the whole account.  The everyday key is bound by the owner's
+signatures from the start, so the record proves itself to anyone who reads
+it.
+
+
+## 4. Sign-in
+
+1. The recognizer sends a challenge.
+2. The holder's computer signs, with the everyday key, the statement
+
+   `sign in challenge <challenge>`
+
+   and sends it with the account's owner key.
+3. The recognizer checks the challenge and the everyday signature against
+   the stored everyday key.
+
+No device: day-to-day sign-in is the everyday key's job.
+
+
+## 5. Managing the account
+
+All owner actions; each needs the device.
+
+- **Replace the everyday key.**  The device signs the replacement (DESIGN.md
+  section 6) for generation `g` and the new everyday key.  The recognizer
+  accepts only `g` greater than the stored generation, so an old replacement
+  replayed changes nothing.  The old everyday key stops working at once.
+- **Contact address.**  The statement
+
+  `contact <address> sequence <n>`
+
+  sets where the recognizer may send notices (an email address, say), or
+  `contact none sequence <n>` to remove it.  Accepted only if `n` is greater
+  than the stored sequence.  Owner-signed, so a leaked everyday key cannot
+  redirect notices away from you.
+- **Register a hash chain** (section 6):
+
+  `chain generation <g> series <s> anchor <anchor> length <n>`
+
+  accepted only if `g` is the current generation and `s` is greater than the
+  stored series.
+
+
+## 6. The curve cutoff and hash-chain sign-in
+
+Each recognizer may set a **cutoff date**, by its own decision, after which
+it no longer trusts curve-only signatures.  From then on:
+
+- owner actions work as before: their hash-based half carries them;
+- everyday signatures are refused;
+- sign-in continues through a hash chain, if one is registered, or else
+  through the device.
+
+**Hash-chain sign-in** (Lamport, 1981) uses SHA-256 alone.  The holder's
+computer derives, from the everyday private key `k` for the context,
+
+    x_0 = TH("authority/v0/chain/seed", k || be32(s))
+    x_i = TH("authority/v0/chain", be32(i) || x_(i-1))      for i = 1 .. n
+
+and registers the anchor `x_n` with an owner statement (section 5).  The
+recognizer stores the anchor as the current value, at position `n`.  To sign
+in, the computer sends the value one position lower; the recognizer hashes it
+once at that position, compares with the current value, and on a match
+stores the new value and position.  So:
+
+- the record only ever holds values already used, which are worthless;
+- a sign-in seen in transit cannot be used again;
+- when the chain runs low, a new series is registered by the owner.
+
+The position is in each step's hash so the same value cannot serve at two
+positions.  A chain belongs to one everyday generation; replacing the
+everyday key ends it.
+
+Like a password, a chain value can be relayed by whoever intercepts it before
+it arrives; the connection must protect it in transit.  An everyday
+signature over a fresh challenge does not have that weakness, which is why
+the chain is the fallback after the cutoff, not the default.  It can be
+registered and tested before any cutoff.
+
+
+## 7. What the recognizer stores
+
+Per account:
+
+| Field | Public? |
+|---|---|
+| owner key, hash-based owner key | yes: public keys |
+| everyday key, generation | yes |
+| contact address, sequence | the address is the holder's choice to share |
+| chain: generation, series, current value, position | yes: used values only |
+| the sign-up statement and its signatures | yes: proves the record |
+
+A stolen copy of all of it signs nothing and logs in nowhere.
+
+
+## 8. Transport
+
+Version 0 runs over HTTP with JSON bodies, hex for bytes, under
+`/authority/v0/`:
+
+| Request | Body | Reply |
+|---|---|---|
+| `GET info` | | `{context, challenge, cutoff}` |
+| `POST signup` | `{owner, hash_owner, everyday, generation, challenge, sig, hash_sig}` | `{ok}` |
+| `POST signin` | `{owner, challenge, sig}` | `{ok}` |
+| `POST replace` | `{owner, generation, everyday, sig, hash_sig}` | `{ok}` |
+| `POST contact` | `{owner, address, sequence, sig, hash_sig}` | `{ok}` |
+| `POST chain` | `{owner, generation, series, anchor, length, sig, hash_sig}` | `{ok}` |
+| `POST signin-chain` | `{owner, value}` | `{ok, position}` |
+
+Refusals are `{ok: false, error}` with a short reason.  Other carriers (the
+passkey standard with secp256k1, for instance) can carry the same statements
+later.
