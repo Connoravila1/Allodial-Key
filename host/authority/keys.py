@@ -1,27 +1,30 @@
-"""Key derivation, mirroring the device (main/authority.c).
+"""The key tree, mirroring the device (main/authority.c).  See docs/DESIGN.md.
 
-seed  = BIP39 seed (mnemonic + optional passphrase)
-m     = BIP32 master from seed ("Bitcoin seed"): key k_m, chain code c_m
-        (the device keeps m, not the seed, so everything starts from m)
-root  = HMAC-SHA512("authority/v0/root", ser256(k_m) || c_m), split as a BIP32
-        master: a one-way branch no Bitcoin wallet derives from
-h     = tagged_hash("authority/v0/context", context)
-path  = h[0:4]' / h[4:8]' / h[8:12]' / h[12:16]' / index'   (all hardened)
-key   = BIP32 private derivation of path; signs as an x-only BIP340 key
+Plain BIP32 on secp256k1 from the BIP39 seed, under purpose P = 75698983:
 
-Only tests and recovery tools need this on a computer.  In normal use the
-seed stays on the device and the host only ever sees public keys.
+  m / P' / w' / 0'                       owner branch of wallet w: its xpub is the watch-only key
+              / 0' / c0 / c1 / c2 / c3   owner key for context c (non-hardened: computable from the watch-only key)
+              / 1' / g'                  everyday branch, generation g: given to a computer
+              / 1' / g' / c0' / ... c3'  everyday key for context c (hardened)
+              / 2'                       reserved: quantum switch pool
+
+  ci = be32(h[4i:4i+4]) & 0x7fffffff,  h = tagged_hash("authority/v0/context", context)
+
+Every key signs as an x-only BIP340 key, untweaked.
 """
 
 import hashlib
 import unicodedata
 
-from .secp import N, G, hmac_sha512, point_mul, ser_compressed, tagged_hash, xonly_pubkey
+from .secp import G, N, hmac_sha512, parse_compressed, point_add, point_mul, ser_compressed, tagged_hash, \
+    xonly_pubkey
 
-ROOT_HMAC_KEY = b'authority/v0/root'
-BITCOIN_HMAC_KEY = b'Bitcoin seed'
-CONTEXT_TAG = 'authority/v0/context'
+PURPOSE = 75698983
 HARDENED = 0x80000000
+INDEX_MAX = HARDENED - 1  # wallets and generations: 0 .. 2^31 - 1
+CONTEXT_TAG = 'authority/v0/context'
+REPLACE_TAG = 'authority/v0/replace'
+OWNER, EVERYDAY = 0, 1
 
 
 def bip39_seed(mnemonic: str, passphrase: str = '') -> bytes:
@@ -30,8 +33,8 @@ def bip39_seed(mnemonic: str, passphrase: str = '') -> bytes:
     return hashlib.pbkdf2_hmac('sha512', m.encode(), salt.encode(), 2048)
 
 
-def master_key(seed: bytes, hmac_key: bytes = ROOT_HMAC_KEY):
-    i = hmac_sha512(hmac_key, seed)
+def master_key(seed: bytes):
+    i = hmac_sha512(b'Bitcoin seed', seed)  # BIP32's own constant
     k = int.from_bytes(i[:32], 'big')
     if not 0 < k < N:
         raise ValueError('invalid master key')
@@ -51,30 +54,111 @@ def ckd_priv(k: int, chain: bytes, index: int):
     return child, i[32:]
 
 
-def context_path(context: str, index: int = 0):
-    if not 0 <= index < HARDENED:
-        raise ValueError('bad key index')
+def ckd_pub(point, chain: bytes, index: int):
+    if index >= HARDENED:
+        raise ValueError('hardened step needs the private key')
+    i = hmac_sha512(chain, ser_compressed(point) + index.to_bytes(4, 'big'))
+    il = int.from_bytes(i[:32], 'big')
+    if il >= N:
+        raise ValueError('invalid child key')
+    child = point_add(point_mul(G, il), point)
+    if child is None:
+        raise ValueError('invalid child key')
+    return child, i[32:]
+
+
+def _index(v: int, what: str) -> int:
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= INDEX_MAX:
+        raise ValueError(f'bad {what}')
+    return v
+
+
+def context_words(context: str):
     h = tagged_hash(CONTEXT_TAG, context.encode('ascii'))
-    path = [int.from_bytes(h[4 * i:4 * i + 4], 'big') | HARDENED for i in range(4)]
-    return path + [index | HARDENED]
+    return [int.from_bytes(h[4 * i:4 * i + 4], 'big') & INDEX_MAX for i in range(4)]
 
 
-def authority_root(seed: bytes):
-    km, cm = master_key(seed, BITCOIN_HMAC_KEY)
-    return master_key(km.to_bytes(32, 'big') + cm, ROOT_HMAC_KEY)
+def owner_branch_path(wallet: int):
+    return [PURPOSE | HARDENED, _index(wallet, 'wallet') | HARDENED, OWNER | HARDENED]
 
 
-def derive(seed: bytes, path, hmac_key: bytes = None) -> bytes:
-    """Authority derivation by default; with hmac_key, a plain BIP32 tree (tests)."""
-    k, c = master_key(seed, hmac_key) if hmac_key else authority_root(seed)
+def owner_path(wallet: int, context: str):
+    return owner_branch_path(wallet) + context_words(context)
+
+
+def everyday_branch_path(wallet: int, generation: int):
+    return [PURPOSE | HARDENED, _index(wallet, 'wallet') | HARDENED, EVERYDAY | HARDENED,
+            _index(generation, 'generation') | HARDENED]
+
+
+def everyday_subpath(context: str):
+    return [w | HARDENED for w in context_words(context)]
+
+
+def derive(seed: bytes, path):
+    """(private key int, chain code) at path."""
+    k, c = master_key(seed)
     for i in path:
+        k, c = ckd_priv(k, c, i)
+    return k, c
+
+
+# -- what the device holds (the seed) ------------------------------------------
+
+def owner_seckey(seed: bytes, wallet: int, context: str) -> bytes:
+    return derive(seed, owner_path(wallet, context))[0].to_bytes(32, 'big')
+
+
+def owner_pubkey(seed: bytes, wallet: int, context: str) -> bytes:
+    return xonly_pubkey(owner_seckey(seed, wallet, context))
+
+
+def watchonly_key(seed: bytes, wallet: int):
+    """(chain code, 33-byte compressed public key) of the owner branch."""
+    k, c = derive(seed, owner_branch_path(wallet))
+    return c, ser_compressed(point_mul(G, k))
+
+
+def everyday_branch(seed: bytes, wallet: int, generation: int):
+    """(chain code, 32-byte private key) of an everyday branch."""
+    k, c = derive(seed, everyday_branch_path(wallet, generation))
+    return c, k.to_bytes(32, 'big')
+
+
+# -- what a watch-only holder can do -------------------------------------------
+
+def owner_pubkey_from_watchonly(chain_code: bytes, pubkey33: bytes, context: str) -> bytes:
+    if len(chain_code) != 32:
+        raise ValueError('bad watch-only key')
+    p, c = parse_compressed(pubkey33), chain_code
+    for i in context_words(context):
+        p, c = ckd_pub(p, c, i)
+    return p[0].to_bytes(32, 'big')
+
+
+# -- what an everyday holder can do --------------------------------------------
+
+def everyday_seckey_from_branch(chain_code: bytes, privkey: bytes, context: str) -> bytes:
+    k, c = int.from_bytes(privkey, 'big'), chain_code
+    if not 0 < k < N or len(c) != 32 or len(privkey) != 32:
+        raise ValueError('bad everyday branch')
+    for i in everyday_subpath(context):
         k, c = ckd_priv(k, c, i)
     return k.to_bytes(32, 'big')
 
 
-def context_seckey(seed: bytes, context: str, index: int = 0) -> bytes:
-    return derive(seed, context_path(context, index))
+def everyday_pubkey(seed: bytes, wallet: int, generation: int, context: str) -> bytes:
+    c, k = everyday_branch(seed, wallet, generation)
+    return xonly_pubkey(everyday_seckey_from_branch(c, k, context))
 
 
-def context_pubkey(seed: bytes, context: str, index: int = 0) -> bytes:
-    return xonly_pubkey(context_seckey(seed, context, index))
+# -- replacing an everyday key ---------------------------------------------------
+
+def replace_hash(context: str, generation: int, everyday_pk: bytes) -> bytes:
+    """What the owner key signs to say: from now on, the everyday key for
+    this context is everyday_pk, from generation g."""
+    ctx = context.encode('ascii')
+    if not 1 <= len(ctx) <= 64 or len(everyday_pk) != 32:
+        raise ValueError('bad replacement')
+    return tagged_hash(REPLACE_TAG, bytes([len(ctx)]) + ctx + _index(generation, 'generation').to_bytes(4, 'big')
+                       + everyday_pk)

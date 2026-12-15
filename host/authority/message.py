@@ -1,13 +1,13 @@
-"""What the device signs, mirroring main/authority_message.c and authority.c.
+"""What gets signed, mirroring main/authority_message.c and authority.c.
 
   context  1-64 chars of [a-z0-9._:/@-]
-  index    0 .. 2^31-1
   message  1-512 printable ASCII chars, no line breaks, no space at either
            end, no two spaces together
 
-  hash = tagged_hash("authority/v0/message", len(context) || context || be32(index) || message)
+  hash = tagged_hash("authority/v0/message", len(context) || context || message)
 
-The signature is BIP340 over that hash, with the key for (context, index).
+The signature is BIP340 over that hash, by the owner key (on the device) or
+the everyday key (on a computer) for that context.
 """
 
 import re
@@ -15,7 +15,6 @@ import re
 from .secp import schnorr_verify, tagged_hash
 
 CONTEXT_RE = re.compile(r'[a-z0-9._:/@-]{1,64}')
-INDEX_MAX = 0x7FFFFFFF
 MESSAGE_MAX = 512
 
 
@@ -33,25 +32,34 @@ def message_valid(message: str) -> bool:
             and message[0] != ' ' and message[-1] != ' ' and '  ' not in message)
 
 
-def check(context: str, index: int, message: str):
+def check(context: str, message: str):
     if not context_valid(context):
         raise MessageError('invalid context')
-    if not (isinstance(index, int) and 0 <= index <= INDEX_MAX):
-        raise MessageError('invalid index')
     if not message_valid(message):
         raise MessageError('invalid message')
 
 
-def message_hash(context: str, index: int, message: str) -> bytes:
-    check(context, index, message)
+def message_hash(context: str, message: str) -> bytes:
+    check(context, message)
     c = context.encode('ascii')
-    return tagged_hash('authority/v0/message', bytes([len(c)]) + c + index.to_bytes(4, 'big') + message.encode('ascii'))
+    return tagged_hash('authority/v0/message', bytes([len(c)]) + c + message.encode('ascii'))
 
 
-def verify(pubkey: bytes, context: str, index: int, message: str, sig: bytes) -> bool:
-    """True if sig is the key's signature on this message for this context and index."""
+def verify(pubkey: bytes, context: str, message: str, sig: bytes) -> bool:
+    """True if sig is the key's signature on this message for this context."""
     try:
-        h = message_hash(context, index, message)
+        h = message_hash(context, message)
     except MessageError:
         return False
     return schnorr_verify(h, pubkey, sig)
+
+
+def verify_replace(owner_pubkey: bytes, context: str, generation: int, everyday_pubkey: bytes, sig: bytes) -> bool:
+    """True if the owner key says: the everyday key for this context is now
+    everyday_pubkey, from generation g."""
+    from .keys import replace_hash
+    try:
+        h = replace_hash(context, generation, everyday_pubkey)
+    except ValueError:
+        return False
+    return context_valid(context) and schnorr_verify(h, owner_pubkey, sig)

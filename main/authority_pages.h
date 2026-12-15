@@ -1,8 +1,8 @@
 #ifndef AUTHORITY_PAGES_H_
 #define AUTHORITY_PAGES_H_
 
-// The text of every screen the user sees before sharing a key or signing.
-// The user steps through all pages before the accept button appears.
+// The text of every screen the user sees before the device shares a key or
+// signs.  The user steps through all pages before the accept button appears.
 // No device dependencies: built and checked on the host too.
 
 #include "authority_message.h"
@@ -20,17 +20,28 @@
 size_t auth_text_lines(const char* s, size_t len);
 bool auth_text_fits(const char* s, size_t len);
 
-// Pages for signing 'message'; 'hash' is the signed hash, whose first 8 hex
-// digits appear on the confirm page.  Count is 0 if any page cannot be shown
-// in full (never the case for valid inputs; the device checks anyway).
-size_t auth_message_pages_count(
-    const char* context, size_t context_len, uint32_t index, const char* message, size_t message_len);
-bool auth_message_page(const char* context, size_t context_len, uint32_t index, const char* message,
-    size_t message_len, const uint8_t hash[32], size_t i, char* title, size_t title_len, char* body, size_t body_len);
+typedef enum {
+    AUTH_REQ_SHARE_KEY, // owner public key for (wallet, context)
+    AUTH_REQ_SIGN, // owner signature on (context, message)
+    AUTH_REQ_REPLACE, // owner signature replacing the everyday key for context with generation g
+    AUTH_REQ_WATCHONLY, // the wallet's watch-only key
+    AUTH_REQ_EVERYDAY, // the wallet's everyday branch for generation g
+} auth_req_kind_t;
 
-// Pages for sharing the key of a context
-size_t auth_share_key_pages_count(const char* context, size_t context_len, uint32_t index);
-bool auth_share_key_page(const char* context, size_t context_len, uint32_t index, size_t i, char* title,
-    size_t title_len, char* body, size_t body_len);
+typedef struct {
+    auth_req_kind_t kind;
+    uint32_t wallet;
+    uint32_t generation; // REPLACE, EVERYDAY
+    const char* context; // SHARE_KEY, SIGN, REPLACE
+    size_t context_len;
+    const char* message; // SIGN
+    size_t message_len;
+    const uint8_t* hash; // SIGN, REPLACE: the signed hash; its first 8 hex digits are shown (NULL: zeros)
+} auth_request_t;
+
+// Number of pages, 0 if any page cannot be shown in full (the device then refuses)
+size_t auth_pages_count(const auth_request_t* req);
+// Page i: title and body as NUL-terminated strings
+bool auth_page(const auth_request_t* req, size_t i, char* title, size_t title_len, char* body, size_t body_len);
 
 #endif /* AUTHORITY_PAGES_H_ */

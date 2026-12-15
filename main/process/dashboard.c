@@ -95,6 +95,9 @@ void update_pinserver_process(void* process_ptr);
 void auth_user_process(void* process_ptr);
 void authority_get_pubkey_process(void* process_ptr);
 void authority_sign_process(void* process_ptr);
+void authority_get_watchonly_process(void* process_ptr);
+void authority_get_everyday_process(void* process_ptr);
+void authority_replace_process(void* process_ptr);
 
 // Home screen
 gui_activity_t* make_home_screen_activity(const char* device_name, const char* firmware_version,
@@ -371,6 +374,12 @@ static void dispatch_message(jade_process_t* process)
             task_function = authority_get_pubkey_process;
         } else if (IS_METHOD("authority_sign")) {
             task_function = authority_sign_process;
+        } else if (IS_METHOD("authority_get_watchonly")) {
+            task_function = authority_get_watchonly_process;
+        } else if (IS_METHOD("authority_get_everyday")) {
+            task_function = authority_get_everyday_process;
+        } else if (IS_METHOD("authority_replace")) {
+            task_function = authority_replace_process;
         } else if (IS_METHOD("pin") || IS_METHOD("authority_signature")) {
             // Methods we only expect as part of a multi-message protocol
             jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR, "Unexpected method");

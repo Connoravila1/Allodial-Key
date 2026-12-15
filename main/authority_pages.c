@@ -152,71 +152,86 @@ static void emit_value(walk_t* w, const char* title, const char* head, const cha
     } while (pos < value_len);
 }
 
-static void walk_message(walk_t* w, const char* context, const size_t context_len, const uint32_t index,
-    const char* message, const size_t message_len, const uint8_t hash[32])
+static void emit_wallet(walk_t* w, const char* title, const uint32_t wallet)
+{
+    if (wallet) {
+        emit(w, title, "In wallet:\n#%u", (unsigned)wallet);
+    }
+}
+
+static void walk(walk_t* w, const auth_request_t* r)
 {
     char id[9] = "00000000";
-    if (hash) {
-        snprintf(id, sizeof(id), "%02x%02x%02x%02x", hash[0], hash[1], hash[2], hash[3]);
+    if (r->hash) {
+        snprintf(id, sizeof(id), "%02x%02x%02x%02x", r->hash[0], r->hash[1], r->hash[2], r->hash[3]);
     }
-    emit_value(w, "Sign", "Sign for", context, context_len);
-    if (index) {
-        emit(w, "Sign", "Using your key:\n#%u", (unsigned)index);
+    switch (r->kind) {
+    case AUTH_REQ_SHARE_KEY:
+        emit_value(w, "Share Key", "Share key for", r->context, r->context_len);
+        emit_wallet(w, "Share Key", r->wallet);
+        emit(w, "Confirm", "Share this key?");
+        return;
+    case AUTH_REQ_SIGN:
+        emit_value(w, "Sign", "Sign for", r->context, r->context_len);
+        emit_wallet(w, "Sign", r->wallet);
+        emit_value(w, "Message", "Message", r->message, r->message_len);
+        emit(w, "Confirm", "Sign this message?\nID %s", id);
+        return;
+    case AUTH_REQ_REPLACE:
+        emit_value(w, "Replace Key", "Replace for", r->context, r->context_len);
+        emit_wallet(w, "Replace Key", r->wallet);
+        emit(w, "Replace Key", "New everyday key,\ngeneration:\n#%u", (unsigned)r->generation);
+        emit(w, "Confirm", "Replace the key?\nID %s", id);
+        return;
+    case AUTH_REQ_WATCHONLY:
+        emit(w, "Watch-only", "Share the watch-only\nkey of wallet\n#%u?", (unsigned)r->wallet);
+        emit(w, "Confirm", "It can make your\naddresses but\ncannot sign.\nShare it?");
+        return;
+    case AUTH_REQ_EVERYDAY:
+        emit(w, "Everyday Key", "Give this computer\nthe everyday key of\nwallet #%u,\ngeneration:\n#%u?",
+            (unsigned)r->wallet, (unsigned)r->generation);
+        emit(w, "Confirm", "It can sign as you\nuntil the key is\nreplaced.\nGive it?");
+        return;
     }
-    emit_value(w, "Message", "Message", message, message_len);
-    emit(w, "Confirm", "Sign this message?\nID %s", id);
+    w->overflow = true; // unknown kind
 }
 
-size_t auth_message_pages_count(
-    const char* context, const size_t context_len, const uint32_t index, const char* message, const size_t message_len)
+static bool request_ok(const auth_request_t* r)
 {
-    if (!context || !message) {
+    if (!r) {
+        return false;
+    }
+    switch (r->kind) {
+    case AUTH_REQ_SIGN:
+        return r->context && r->message;
+    case AUTH_REQ_SHARE_KEY:
+    case AUTH_REQ_REPLACE:
+        return r->context != NULL;
+    case AUTH_REQ_WATCHONLY:
+    case AUTH_REQ_EVERYDAY:
+        return true;
+    }
+    return false;
+}
+
+size_t auth_pages_count(const auth_request_t* req)
+{
+    if (!request_ok(req)) {
         return 0;
     }
     walk_t w = { .target = SIZE_MAX };
-    walk_message(&w, context, context_len, index, message, message_len, NULL);
+    walk(&w, req);
     return w.overflow ? 0 : w.n;
 }
 
-bool auth_message_page(const char* context, const size_t context_len, const uint32_t index, const char* message,
-    const size_t message_len, const uint8_t hash[32], const size_t i, char* title, const size_t title_len, char* body,
+bool auth_page(const auth_request_t* req, const size_t i, char* title, const size_t title_len, char* body,
     const size_t body_len)
 {
-    if (!context || !message || !title || !body || !title_len || !body_len) {
+    if (!request_ok(req) || !title || !body || !title_len || !body_len) {
         return false;
     }
     walk_t w = { .target = i, .title = title, .title_len = title_len, .body = body, .body_len = body_len };
-    walk_message(&w, context, context_len, index, message, message_len, hash);
-    return w.found && !w.overflow;
-}
-
-static void walk_share(walk_t* w, const char* context, const size_t context_len, const uint32_t index)
-{
-    emit_value(w, "Share Key", "Share your key for", context, context_len);
-    if (index) {
-        emit(w, "Share Key", "Using your key:\n#%u", (unsigned)index);
-    }
-    emit(w, "Confirm", "Share this key?");
-}
-
-size_t auth_share_key_pages_count(const char* context, const size_t context_len, const uint32_t index)
-{
-    if (!context) {
-        return 0;
-    }
-    walk_t w = { .target = SIZE_MAX };
-    walk_share(&w, context, context_len, index);
-    return w.overflow ? 0 : w.n;
-}
-
-bool auth_share_key_page(const char* context, const size_t context_len, const uint32_t index, const size_t i,
-    char* title, const size_t title_len, char* body, const size_t body_len)
-{
-    if (!context || !title || !body || !title_len || !body_len) {
-        return false;
-    }
-    walk_t w = { .target = i, .title = title, .title_len = title_len, .body = body, .body_len = body_len };
-    walk_share(&w, context, context_len, index);
+    walk(&w, req);
     return w.found && !w.overflow;
 }
 #endif // AMALGAMATED_BUILD

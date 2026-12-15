@@ -72,14 +72,42 @@ def _value_pages(title: str, head: str, value: str) -> List[Tuple[str, str]]:
             return pages
 
 
-def message_pages(context: str, index: int, message: str, hash32: bytes) -> Optional[List[Tuple[str, str]]]:
-    """The pages the device shows before signing, or None if it would refuse."""
+SHARE_KEY, SIGN, REPLACE, WATCHONLY, EVERYDAY = range(5)
+
+
+def _wallet(wallet: int, title: str):
+    return [(title, f'In wallet:\n#{wallet}')] if wallet else []
+
+
+def pages(kind: int, wallet: int = 0, generation: int = 0, context: str = None, message: str = None,
+          hash32: bytes = None) -> Optional[List[Tuple[str, str]]]:
+    """The pages the device shows for a request, or None if it would refuse
+    to show them (main/authority_pages.c, walk())."""
+    ident = hash32[:4].hex() if hash32 else '00000000'
     try:
-        pages = _value_pages('Sign', 'Sign for', context)
-        if index:
-            pages.append(('Sign', f'Using your key:\n#{index}'))
-        pages += _value_pages('Message', 'Message', message)
-        pages.append(('Confirm', f'Sign this message?\nID {hash32[:4].hex()}'))
+        if kind == SHARE_KEY:
+            out = _value_pages('Share Key', 'Share key for', context) + _wallet(wallet, 'Share Key') \
+                + [('Confirm', 'Share this key?')]
+        elif kind == SIGN:
+            out = _value_pages('Sign', 'Sign for', context) + _wallet(wallet, 'Sign') \
+                + _value_pages('Message', 'Message', message) + [('Confirm', f'Sign this message?\nID {ident}')]
+        elif kind == REPLACE:
+            out = _value_pages('Replace Key', 'Replace for', context) + _wallet(wallet, 'Replace Key') \
+                + [('Replace Key', f'New everyday key,\ngeneration:\n#{generation}'),
+                   ('Confirm', f'Replace the key?\nID {ident}')]
+        elif kind == WATCHONLY:
+            out = [('Watch-only', f'Share the watch-only\nkey of wallet\n#{wallet}?'),
+                   ('Confirm', 'It can make your\naddresses but\ncannot sign.\nShare it?')]
+        elif kind == EVERYDAY:
+            out = [('Everyday Key', f'Give this computer\nthe everyday key of\nwallet #{wallet},\n'
+                                    f'generation:\n#{generation}?'),
+                   ('Confirm', 'It can sign as you\nuntil the key is\nreplaced.\nGive it?')]
+        else:
+            return None
     except _Overflow:
         return None
-    return pages if all(fits(b) for _, b in pages) else None
+    return out if all(fits(b) and len(t) <= 20 for t, b in out) else None
+
+
+def message_pages(context: str, wallet: int, message: str, hash32: bytes):
+    return pages(SIGN, wallet=wallet, context=context, message=message, hash32=hash32)

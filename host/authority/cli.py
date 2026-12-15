@@ -1,23 +1,42 @@
-"""Command line for the authority signer.
+"""Command line for the authority signer: the computer's side of the key tree.
 
-  python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121] <command> ...
+  python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121] [--home DIR] <command> ...
 
-Commands:
-  info                               firmware version and state
-  unlock [--network mainnet]         PIN unlock (talks to the PIN server via this computer)
-  test-seed                          DEBUG BUILDS ONLY: load the public test mnemonic
-  pubkey CONTEXT [--index N]         the key for CONTEXT (confirm on the device)
-  sign CONTEXT MESSAGE [--index N]   sign MESSAGE for CONTEXT (read and accept on the device)
-  verify PUBKEY CONTEXT MESSAGE SIG [--index N]
-                                     check a signature (no device needed)
+The device holds the seed.  This computer keeps, in --home (default
+./authority-home), only what the device gives it: a wallet's watch-only key
+and, if you allow it, one everyday branch.
+
+Device commands (each is shown on the device and needs your accept; the pages
+are printed here too, for a device whose screen you cannot read):
+  info                                  firmware version and state
+  unlock [--network mainnet]            PIN unlock (talks to the PIN server via this computer)
+  test-seed                             DEBUG BUILDS ONLY: load the public test mnemonic
+  watchonly                             fetch and keep the wallet's watch-only key
+  everyday GENERATION                   fetch and keep the wallet's everyday branch for GENERATION
+  pubkey CONTEXT                        the owner key for CONTEXT, from the device
+  sign CONTEXT MESSAGE                  owner signature on MESSAGE for CONTEXT
+  replace CONTEXT GENERATION            owner signature moving CONTEXT to the everyday key of GENERATION
+
+No device needed:
+  address CONTEXT                       owner key (from the watch-only key) and everyday key for CONTEXT
+  sign-everyday CONTEXT MESSAGE         sign with the kept everyday branch
+  verify PUBKEY CONTEXT MESSAGE SIG     check a signature
+  verify-replace OWNER CONTEXT GENERATION NEWKEY SIG
+                                        check a replacement
+
+Every device command takes --wallet N (default 0).
 """
 
 import argparse
+import json
 import os
 import sys
 
+from . import keys as K
+from . import screen
 from .device import Device, DeviceError
-from .message import MessageError, message_hash, verify
+from .message import MessageError, check, message_hash, verify, verify_replace
+from .secp import schnorr_sign, xonly_pubkey
 
 TEST_MNEMONIC = 'abandon ' * 11 + 'about'
 
@@ -32,37 +51,106 @@ def connect(spec: str) -> Device:
     raise SystemExit(f'bad --device {spec!r}')
 
 
+def show(pages):
+    print('The device shows:')
+    for i, (title, body) in enumerate(pages, 1):
+        print(f'  [{title} {i}/{len(pages)}] ' + body.replace('\n', ' / '))
+    print('Step through every page, then accept (or press X to refuse)...')
+
+
+class Home:
+    def __init__(self, path: str):
+        self.path = path
+
+    def _file(self, name: str) -> str:
+        return os.path.join(self.path, name)
+
+    def save(self, name: str, data: dict, secret: bool = False):
+        os.makedirs(self.path, mode=0o700, exist_ok=True)
+        fd = os.open(self._file(name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if secret else 0o644)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=1)
+
+    def load(self, name: str) -> dict:
+        try:
+            with open(self._file(name)) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            raise SystemExit(f'no {name} in {self.path}: fetch it from the device first')
+
+    def watchonly(self, wallet: int):
+        d = self.load(f'watchonly-{wallet}.json')
+        return bytes.fromhex(d['chain_code']), bytes.fromhex(d['pubkey'])
+
+    def everyday(self, wallet: int):
+        d = self.load(f'everyday-{wallet}.json')
+        return d['generation'], bytes.fromhex(d['chain_code']), bytes.fromhex(d['privkey'])
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog='authority', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--device', default=os.environ.get('DEVICE', 'serial:/dev/ttyACM0'))
+    p.add_argument('--home', default=os.environ.get('AUTHORITY_HOME', 'authority-home'))
+    p.add_argument('--wallet', type=int, default=0)
     sub = p.add_subparsers(dest='cmd', required=True)
     sub.add_parser('info')
-    u = sub.add_parser('unlock')
-    u.add_argument('--network', default='mainnet')
+    sub.add_parser('unlock').add_argument('--network', default='mainnet')
     sub.add_parser('test-seed')
-    s = sub.add_parser('pubkey')
-    s.add_argument('context')
-    s.add_argument('--index', type=int, default=0)
+    sub.add_parser('watchonly')
+    sub.add_parser('everyday').add_argument('generation', type=int)
+    sub.add_parser('pubkey').add_argument('context')
     s = sub.add_parser('sign')
     s.add_argument('context')
     s.add_argument('message')
-    s.add_argument('--index', type=int, default=0)
-    s = sub.add_parser('verify')
-    s.add_argument('pubkey')
+    s = sub.add_parser('replace')
+    s.add_argument('context')
+    s.add_argument('generation', type=int)
+    sub.add_parser('address').add_argument('context')
+    s = sub.add_parser('sign-everyday')
     s.add_argument('context')
     s.add_argument('message')
-    s.add_argument('sig')
-    s.add_argument('--index', type=int, default=0)
+    s = sub.add_parser('verify')
+    for f in ('pubkey', 'context', 'message', 'sig'):
+        s.add_argument(f)
+    s = sub.add_parser('verify-replace')
+    for f in ('owner', 'context', 'generation', 'newkey', 'sig'):
+        s.add_argument(f)
     a = p.parse_args(argv)
+    home, w = Home(a.home), a.wallet
 
-    if a.cmd == 'verify':
-        ok = verify(bytes.fromhex(a.pubkey), a.context, a.index, a.message, bytes.fromhex(a.sig))
-        print('valid' if ok else 'INVALID')
-        return 0 if ok else 1
+    try:
+        # -- no device ---------------------------------------------------------
+        if a.cmd == 'verify':
+            ok = verify(bytes.fromhex(a.pubkey), a.context, a.message, bytes.fromhex(a.sig))
+            print('valid' if ok else 'INVALID')
+            return 0 if ok else 1
+        if a.cmd == 'verify-replace':
+            ok = verify_replace(bytes.fromhex(a.owner), a.context, int(a.generation), bytes.fromhex(a.newkey),
+                                bytes.fromhex(a.sig))
+            print('valid' if ok else 'INVALID')
+            return 0 if ok else 1
+        if a.cmd == 'address':
+            check(a.context, 'x')
+            cc, pk = home.watchonly(w)
+            print(f'owner     {K.owner_pubkey_from_watchonly(cc, pk, a.context).hex()}')
+            try:
+                g, bcc, bk = home.everyday(w)
+                print(f'everyday  {xonly_pubkey(K.everyday_seckey_from_branch(bcc, bk, a.context)).hex()}'
+                      f'  (generation {g})')
+            except SystemExit:
+                print('everyday  (no everyday branch kept)')
+            return 0
+        if a.cmd == 'sign-everyday':
+            g, bcc, bk = home.everyday(w)
+            sk = K.everyday_seckey_from_branch(bcc, bk, a.context)
+            sig = schnorr_sign(message_hash(a.context, a.message), sk, os.urandom(32))
+            print(f'everyday  {xonly_pubkey(sk).hex()}  (generation {g})')
+            print(f'signature {sig.hex()}')
+            return 0
 
-    with connect(a.device) as dev:
-        try:
+        # -- device ----------------------------------------------------------
+        with connect(a.device) as dev:
             if a.cmd == 'info':
                 for k, v in sorted(dev.version_info().items()):
                     print(f'{k:24} {v}')
@@ -72,17 +160,43 @@ def main(argv=None):
             elif a.cmd == 'test-seed':
                 dev.debug_set_mnemonic(TEST_MNEMONIC)
                 print('test seed loaded (public mnemonic: never use for anything real)')
+            elif a.cmd == 'watchonly':
+                show(screen.pages(screen.WATCHONLY, wallet=w))
+                cc, pk = dev.get_watchonly(w)
+                home.save(f'watchonly-{w}.json', {'wallet': w, 'chain_code': cc.hex(), 'pubkey': pk.hex()})
+                print(f'kept in {home.path}: watch-only key of wallet {w}')
+            elif a.cmd == 'everyday':
+                show(screen.pages(screen.EVERYDAY, wallet=w, generation=a.generation))
+                cc, k = dev.get_everyday(a.generation, w)
+                home.save(f'everyday-{w}.json', {'wallet': w, 'generation': a.generation, 'chain_code': cc.hex(),
+                                                 'privkey': k.hex()}, secret=True)
+                print(f'kept in {home.path}: everyday branch of wallet {w}, generation {a.generation}')
             elif a.cmd == 'pubkey':
-                print('Confirm on the device...')
-                print(dev.get_pubkey(a.context, a.index).hex())
+                show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context))
+                print(dev.get_pubkey(a.context, w).hex())
             elif a.cmd == 'sign':
-                print(f'The device will show ID {message_hash(a.context, a.index, a.message)[:4].hex()}. '
-                      'Read every page, then accept...')
-                sig = dev.sign(a.context, a.message, a.index)
-                print(f'signature {sig.hex()}  (anti-exfil checked)')
-        except (DeviceError, MessageError) as e:
-            print(f'refused: {e}')
-            return 1
+                check(a.context, a.message)
+                show(screen.pages(screen.SIGN, wallet=w, context=a.context, message=a.message,
+                                  hash32=message_hash(a.context, a.message)) or [])
+                expect = None
+                if os.path.exists(home._file(f'watchonly-{w}.json')):
+                    expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
+                sig = dev.sign(a.context, a.message, w, expect_pubkey=expect)
+                print(f'signature {sig.hex()}  (anti-exfil checked'
+                      f'{", owner key matches the watch-only key" if expect else ""})')
+            elif a.cmd == 'replace':
+                expect = None
+                if os.path.exists(home._file(f'watchonly-{w}.json')):
+                    expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
+                show(screen.pages(screen.REPLACE, wallet=w, generation=a.generation, context=a.context,
+                                  hash32=b'\0' * 4) or [])
+                print('(the ID is the replacement\'s hash; the device computes it)')
+                new, sig = dev.replace(a.context, a.generation, w, expect_pubkey=expect)
+                print(f'new everyday key {new.hex()}  (generation {a.generation})')
+                print(f'signature        {sig.hex()}  (anti-exfil checked)')
+    except (DeviceError, MessageError, ValueError) as e:
+        print(f'refused: {e}')
+        return 1
     return 0
 
 

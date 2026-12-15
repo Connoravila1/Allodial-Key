@@ -16,6 +16,7 @@ import subprocess
 import unittest
 
 from authority.message import MESSAGE_MAX, context_valid, message_hash, message_valid
+from authority import screen
 from authority.screen import message_pages
 
 HERE = os.path.dirname(__file__)
@@ -53,18 +54,25 @@ def screen_lines(text):
     return lines
 
 
-def run_c(cases):
-    """cases: [(context, index, message)], each text as str or bytes.  Empty
-    inputs go to the C side as a single NUL byte (invalid either way)."""
-    lines = []
-    for c, i, m in cases:
-        c = c if isinstance(c, bytes) else c.encode('latin-1')
-        m = m if isinstance(m, bytes) else m.encode('latin-1')
-        lines.append(f'{(c or b"\0").hex()} {i} {(m or b"\0").hex()}\n')
+def _hex(v):
+    if v is None:
+        return '-'
+    v = v if isinstance(v, bytes) else v.encode('latin-1')
+    return (v or b'\0').hex()  # empty goes over as a single NUL byte (invalid either way)
+
+
+def run_req(reqs):
+    """reqs: [(kind, wallet, generation, context or None, message or None)]"""
+    lines = [f'{k} {w} {g} {_hex(c)} {_hex(m)}\n' for k, w, g, c, m in reqs]
     r = subprocess.run([CLI], input=''.join(lines), capture_output=True, text=True)
     if r.returncode:
         raise AssertionError(f'C driver failed: {r.stderr[:500]}')
     return [json.loads(line) for line in r.stdout.splitlines()]
+
+
+def run_c(cases):
+    """Sign requests: [(context, wallet, message)], each text as str or bytes."""
+    return run_req([(screen.SIGN, w, 0, c, m) for c, w, m in cases])
 
 
 GOOD_CONTEXTS = ['a', 'bank.example', 'ssh://me@host', 'x' * 64, 'm' * 64, 'agent:homelab/1', '0-9._:/@-']
@@ -109,14 +117,13 @@ class Rules(unittest.TestCase):
     def test_hash_inputs_are_unambiguous(self):
         # Context length is in the hash, so moving characters between context
         # and message changes it
-        self.assertNotEqual(message_hash('ab', 0, 'c'), message_hash('a', 0, 'bc'))
-        self.assertNotEqual(message_hash('a', 0, 'x'), message_hash('a', 1, 'x'))
+        self.assertNotEqual(message_hash('ab', 'c'), message_hash('a', 'bc'))
 
 
 class Pages(unittest.TestCase):
-    def check(self, context, index, message, pages):
+    def check(self, context, wallet, message, pages):
         # The host's copy of the layout predicts the device's pages exactly
-        py = message_pages(context, index, message, bytes.fromhex('deadbeef') + bytes(28))
+        py = message_pages(context, wallet, message, bytes.fromhex('deadbeef') + bytes(28))
         self.assertEqual(pages, None if py is None else [list(p) for p in py])
         if pages is None:
             return
@@ -138,8 +145,8 @@ class Pages(unittest.TestCase):
                 got_msg += ''.join(lines[1:])
         self.assertEqual(got_ctx, context)
         self.assertEqual(got_msg, message)
-        if index:
-            self.assertIn(f'Using your key:\n#{index}', [b for _, b in pages])
+        if wallet:
+            self.assertIn(f'In wallet:\n#{wallet}', [b for _, b in pages])
 
     def test_hand_cases(self):
         cases = [(c, i, m) for c in GOOD_CONTEXTS for m in GOOD_MESSAGES for i in (0, 7)]
@@ -182,6 +189,46 @@ class Pages(unittest.TestCase):
         cv = run_c([('ctx', 0, 'a b c d')])[0]
         self.check('ctx', 0, 'a b c d', cv['pages'])
         self.assertIsNotNone(cv['pages'])
+
+
+class OtherScreens(unittest.TestCase):
+    """Share key, replace, watch-only and everyday screens: C and Python agree
+    page for page, every page fits, and the context reads back exactly."""
+
+    HEADS = {screen.SHARE_KEY: 'Share key for', screen.REPLACE: 'Replace for'}
+
+    def check(self, req, pages):
+        k, w, g, c, _ = req
+        py = screen.pages(k, wallet=w, generation=g, context=c, hash32=bytes.fromhex('deadbeef'))
+        self.assertEqual(pages, None if py is None else [list(p) for p in py])
+        self.assertIsNotNone(pages, req)
+        self.assertEqual(pages[-1][0], 'Confirm')
+        got = ''
+        for _, body in pages:
+            self.assertLess(len(body), 100)
+            self.assertLessEqual(screen_lines(body), TEXT_LINES, body)
+            lines = body.split('\n')
+            for ln in lines:
+                self.assertEqual(screen_lines(ln), 1, body)
+            if k in self.HEADS and lines[0] in (self.HEADS[k] + ':', self.HEADS[k] + ' (cont.):'):
+                got += ''.join(lines[1:])
+        if k in self.HEADS:
+            self.assertEqual(got, c)
+        if w and k in self.HEADS:
+            self.assertIn(f'In wallet:\n#{w}', [b for _, b in pages])
+        if k in (screen.REPLACE, screen.EVERYDAY):
+            self.assertTrue(any(f'generation:\n#{g}' in b for _, b in pages))
+
+    def test_all_kinds(self):
+        r = random.Random(4)
+        reqs = []
+        for k in (screen.SHARE_KEY, screen.REPLACE, screen.WATCHONLY, screen.EVERYDAY):
+            for c in GOOD_CONTEXTS:
+                for w, g in [(0, 0), (1, 1), (2**31 - 1, 2**31 - 1), (r.randrange(2**31), r.randrange(2**31))]:
+                    reqs.append((k, w, g, c if k in self.HEADS else None, None))
+        for req, cv in zip(reqs, run_req(reqs)):
+            with self.subTest(req=req):
+                self.check(req, cv['pages'])
 
 
 if __name__ == '__main__':

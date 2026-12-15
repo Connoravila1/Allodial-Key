@@ -55,22 +55,52 @@ static inline void take_lines(const char* body, char* out, size_t* out_len, size
     }
 }
 
-// Returns the page count; aborts on any broken invariant.  If 'print', writes
-// the pages as a JSON array.
-static inline size_t check_pages(const char* ctx, size_t cl, uint32_t index, const char* msg, size_t ml, int print)
+static inline void print_json_string(const char* s)
 {
-    const uint8_t hash[32] = { 0xde, 0xad, 0xbe, 0xef };
-    const size_t n = auth_message_pages_count(ctx, cl, index, msg, ml);
+    putchar('"');
+    for (const char* c = s; *c; ++c) {
+        if (*c == '"' || *c == '\\') {
+            printf("\\%c", *c);
+        } else if (*c == '\n') {
+            printf("\\n");
+        } else {
+            putchar(*c);
+        }
+    }
+    putchar('"');
+}
+
+// Heading a value's pages start with, for reading the value back
+static inline const char* value_heading(const auth_request_t* r)
+{
+    switch (r->kind) {
+    case AUTH_REQ_SHARE_KEY:
+        return "Share key for";
+    case AUTH_REQ_SIGN:
+        return "Sign for";
+    case AUTH_REQ_REPLACE:
+        return "Replace for";
+    default:
+        return NULL;
+    }
+}
+
+// Returns the page count (0: refused); aborts on any broken invariant.  If
+// 'print', writes the pages as a JSON array (or null).
+static inline size_t check_pages(const auth_request_t* r, int print)
+{
+    const size_t n = auth_pages_count(r);
     if (n == 0) {
         if (print) {
             printf("null");
         }
         return 0; // refused: allowed (the Python mirror must agree; tests check that)
     }
-    if (n < 3) {
-        fprintf(stderr, "valid input but %zu pages: ctx=[%.*s] index=%u msg=[%.*s]\n", n, (int)cl, ctx, (unsigned)index, (int)ml, msg);
+    if (n < 2) {
+        fprintf(stderr, "valid request but %zu pages\n", n);
         abort();
     }
+    const char* heading = value_heading(r);
     char got_ctx[AUTH_CONTEXT_MAX_LEN + 1], got_msg[AUTH_MESSAGE_MAX_LEN + 1];
     size_t gcl = 0, gml = 0;
     if (print) {
@@ -78,7 +108,7 @@ static inline size_t check_pages(const char* ctx, size_t cl, uint32_t index, con
     }
     for (size_t i = 0; i < n; ++i) {
         char title[AUTH_PAGE_TITLE_MAX + 1], body[AUTH_PAGE_BODY_MAX + 1];
-        if (!auth_message_page(ctx, cl, index, msg, ml, hash, i, title, sizeof(title), body, sizeof(body))) {
+        if (!auth_page(r, i, title, sizeof(title), body, sizeof(body))) {
             abort();
         }
         const size_t bl = strlen(body);
@@ -86,34 +116,36 @@ static inline size_t check_pages(const char* ctx, size_t cl, uint32_t index, con
             fprintf(stderr, "page does not fit: [%s]\n", body);
             abort();
         }
-        if (!strcmp(title, "Sign") && !strncmp(body, "Sign for", 8)) {
+        const size_t hl = heading ? strlen(heading) : 0;
+        if (heading && !strncmp(body, heading, hl) && (body[hl] == ':' || !strncmp(body + hl, " (cont.):", 9))) {
             take_lines(body, got_ctx, &gcl, AUTH_CONTEXT_MAX_LEN);
         } else if (!strcmp(title, "Message")) {
             take_lines(body, got_msg, &gml, AUTH_MESSAGE_MAX_LEN);
         }
         if (print) {
-            printf("%s[\"%s\",\"", i ? "," : "", title);
-            for (const char* c = body; *c; ++c) {
-                if (*c == '"' || *c == '\\') {
-                    printf("\\%c", *c);
-                } else if (*c == '\n') {
-                    printf("\\n");
-                } else {
-                    putchar(*c);
-                }
-            }
-            printf("\"]");
+            printf("%s[", i ? "," : "");
+            print_json_string(title);
+            printf(",");
+            print_json_string(body);
+            printf("]");
         }
     }
     if (print) {
         printf("]");
     }
-    if (gcl != cl || memcmp(got_ctx, ctx, cl) || gml != ml || memcmp(got_msg, msg, ml)) {
-        fprintf(stderr, "pages do not read back as the input\n");
+    if (heading && (gcl != r->context_len || memcmp(got_ctx, r->context, gcl))) {
+        fprintf(stderr, "context does not read back\n");
+        abort();
+    }
+    if (r->kind == AUTH_REQ_SIGN && (gml != r->message_len || memcmp(got_msg, r->message, gml))) {
+        fprintf(stderr, "message does not read back\n");
+        abort();
+    }
+    if (r->kind != AUTH_REQ_SIGN && gml) {
         abort();
     }
     char t[AUTH_PAGE_TITLE_MAX + 1], b[AUTH_PAGE_BODY_MAX + 1];
-    if (auth_message_page(ctx, cl, index, msg, ml, hash, n, t, sizeof(t), b, sizeof(b))) {
+    if (auth_page(r, n, t, sizeof(t), b, sizeof(b))) {
         abort(); // past the end must fail
     }
     return n;

@@ -16,8 +16,9 @@ import urllib.request
 
 from . import cbor
 from .secp import ae_host_commit, ae_host_verify, is_xonly_pubkey, parse_compressed
-from .message import MessageError, check, message_hash
-from .screen import message_pages
+from . import screen
+from .keys import INDEX_MAX, replace_hash
+from .message import MessageError, check, context_valid, message_hash
 
 
 class DeviceError(Exception):
@@ -182,40 +183,58 @@ class Device:
         return self.call('debug_set_mnemonic',
                          {'mnemonic': mnemonic, 'passphrase': passphrase, 'temporary_wallet': temporary})
 
-    def get_pubkey(self, context: str, index: int = 0) -> bytes:
-        params = {'context': context}
-        if index:
-            params['index'] = index
-        pk = self.call('authority_get_pubkey', params)
-        if not isinstance(pk, bytes) or len(pk) != 32:
+    @staticmethod
+    def _base(wallet: int) -> dict:
+        if not (isinstance(wallet, int) and 0 <= wallet <= INDEX_MAX):
+            raise MessageError('invalid wallet')
+        return {'wallet': wallet} if wallet else {}
+
+    def get_pubkey(self, context: str, wallet: int = 0) -> bytes:
+        """The owner key for a context (the device asks first)."""
+        if not context_valid(context):
+            raise MessageError('invalid context')
+        pk = self.call('authority_get_pubkey', dict(self._base(wallet), context=context))
+        if not isinstance(pk, bytes) or not is_xonly_pubkey(pk):
             raise DeviceError(0, 'bad pubkey reply')
         return pk
 
-    def sign(self, context: str, message: str, index: int = 0, expect_pubkey: bytes = None) -> bytes:
-        """Have the device sign a message with anti-exfil.
+    def get_watchonly(self, wallet: int = 0):
+        """The wallet's watch-only key: (chain code, 33-byte public key)."""
+        r = self.call('authority_get_watchonly', self._base(wallet))
+        try:
+            cc, pk = r['chain_code'], r['pubkey']
+            parse_compressed(pk)
+        except (TypeError, KeyError, ValueError):
+            raise DeviceError(0, 'bad watch-only reply')
+        if not isinstance(cc, bytes) or len(cc) != 32:
+            raise DeviceError(0, 'bad watch-only reply')
+        return cc, pk
 
-        Returns the 64-byte signature only after checking that it is valid,
-        that it is over this message, and that the device's nonce is the one
-        it committed to before seeing our entropy.
+    def get_everyday(self, generation: int, wallet: int = 0):
+        """The wallet's everyday branch for a generation: (chain code, private key)."""
+        if not (isinstance(generation, int) and 0 <= generation <= INDEX_MAX):
+            raise MessageError('invalid generation')
+        r = self.call('authority_get_everyday', dict(self._base(wallet), generation=generation))
+        try:
+            cc, k = r['chain_code'], r['privkey']
+        except (TypeError, KeyError):
+            raise DeviceError(0, 'bad everyday reply')
+        if not (isinstance(cc, bytes) and len(cc) == 32 and isinstance(k, bytes) and len(k) == 32):
+            raise DeviceError(0, 'bad everyday reply')
+        return cc, k
 
-        Pass expect_pubkey whenever the key is known: without it the
-        signature is checked against the key the device reports, which a
-        verifier holding the real key would still catch."""
-        check(context, index, message)  # don't send what the device must refuse anyway
-        mh = message_hash(context, index, message)
-        if message_pages(context, index, message, mh) is None:
-            raise MessageError('the device cannot show this message without hiding a space '
-                               '(it needs a place to break each line between two non-space characters)')
+    def _owner_signature(self, method: str, params: dict, expect_id, expect_pubkey):
+        """The anti-exfil exchange.  Returns (reply, signature) only after
+        checking that the signature is valid, over the expected hash, and
+        made with the nonce the device committed to before seeing our entropy.
+        expect_id(reply) gives the hash the device must be signing."""
         rho = os.urandom(32)
-        params = {'context': context, 'message': message, 'ae_host_commitment': ae_host_commit(rho)}
-        if index:
-            params['index'] = index
-        reply = self.call('authority_sign', params)
+        reply = self.call(method, dict(params, ae_host_commitment=ae_host_commit(rho)))
         try:
             commitment, pubkey, rid = reply['signer_commitment'], reply['pubkey'], reply['id']
         except (TypeError, KeyError):
             raise DeviceError(0, 'bad commitment reply')
-        if rid != mh:
+        if rid != expect_id(reply):
             raise DeviceError(0, 'device is signing something else')
         if expect_pubkey is not None and pubkey != expect_pubkey:
             raise DeviceError(0, 'device used an unexpected key')
@@ -227,6 +246,39 @@ class Device:
         if not (isinstance(pubkey, bytes) and is_xonly_pubkey(pubkey)):
             raise DeviceError(0, 'bad pubkey in reply')
         sig = self.call('authority_signature', {'ae_host_entropy': rho})
-        if not isinstance(sig, bytes) or not ae_host_verify(mh, pubkey, sig, rho, commitment):
+        if not isinstance(sig, bytes) or not ae_host_verify(rid, pubkey, sig, rho, commitment):
             raise DeviceError(0, 'anti-exfil check failed: signature rejected')
-        return sig
+        return reply, sig
+
+    def sign(self, context: str, message: str, wallet: int = 0, expect_pubkey: bytes = None) -> bytes:
+        """Have the device sign a message with the context's owner key.
+
+        Pass expect_pubkey whenever the key is known (for example from the
+        watch-only key): without it the signature is checked against the key
+        the device reports, which a verifier holding the real key would
+        still catch."""
+        check(context, message)  # don't send what the device must refuse anyway
+        mh = message_hash(context, message)
+        if screen.pages(screen.SIGN, wallet=wallet, context=context, message=message, hash32=mh) is None:
+            raise MessageError('the device cannot show this message without hiding a space '
+                               '(it needs a place to break each line between two non-space characters)')
+        params = dict(self._base(wallet), context=context, message=message)
+        return self._owner_signature('authority_sign', params, lambda r: mh, expect_pubkey)[1]
+
+    def replace(self, context: str, generation: int, wallet: int = 0, expect_pubkey: bytes = None):
+        """Have the owner key replace the context's everyday key with the one
+        from 'generation'.  Returns (new everyday key, signature)."""
+        if not context_valid(context):
+            raise MessageError('invalid context')
+        if not (isinstance(generation, int) and 0 <= generation <= INDEX_MAX):
+            raise MessageError('invalid generation')
+
+        def expect_id(reply):
+            epk = reply.get('everyday_pubkey') if isinstance(reply, dict) else None
+            if not (isinstance(epk, bytes) and is_xonly_pubkey(epk)):
+                raise DeviceError(0, 'bad everyday key in reply')
+            return replace_hash(context, generation, epk)
+
+        params = dict(self._base(wallet), context=context, generation=generation)
+        reply, sig = self._owner_signature('authority_replace', params, expect_id, expect_pubkey)
+        return reply['everyday_pubkey'], sig

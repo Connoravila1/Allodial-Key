@@ -63,19 +63,31 @@ int main(int argc, char** argv)
         if (ml && rnd() % 4 && msg[ml - 1] == ' ') {
             msg[ml - 1] = 'y';
         }
-        const uint32_t index = rnd() % 3 ? (uint32_t)(rnd() % 4) : (uint32_t)(rnd() & AUTH_KEY_INDEX_MAX);
+        const uint32_t wallet = rnd() % 3 ? (uint32_t)(rnd() % 4) : (uint32_t)(rnd() & AUTH_INDEX_MAX);
+        const uint32_t generation = rnd() % 2 ? (uint32_t)(rnd() % 4) : (uint32_t)(rnd() & AUTH_INDEX_MAX);
+        const auth_req_kind_t kind = (auth_req_kind_t)(rnd() % 5);
+        static const uint8_t hash[32] = { 0xde, 0xad, 0xbe, 0xef };
         // Exact-size heap copies so ASan catches any read past the end
         char* c = malloc(cl ? cl : 1);
         char* m = malloc(ml ? ml : 1);
         memcpy(c, ctx, cl);
         memcpy(m, msg, ml);
-        if (auth_context_valid(c, cl) && auth_message_valid(m, ml)) {
+        const auth_request_t r = { .kind = kind,
+            .wallet = wallet,
+            .generation = generation,
+            .context = c,
+            .context_len = cl,
+            .message = m,
+            .message_len = ml,
+            .hash = hash };
+        const int cok = auth_context_valid(c, cl), mok = auth_message_valid(m, ml);
+        if ((kind > AUTH_REQ_REPLACE || cok) && (kind != AUTH_REQ_SIGN || mok)) {
             ++valid;
-            const size_t np = check_pages(c, cl, index, m, ml, 0);
+            const size_t np = check_pages(&r, 0);
             pages += np;
             refused += np == 0;
         } else {
-            (void)auth_message_pages_count(c, cl, index, m, ml); // must not crash on invalid input either
+            (void)auth_pages_count(&r); // must not crash on invalid input either
         }
         free(c);
         free(m);
