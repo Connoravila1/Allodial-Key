@@ -94,6 +94,10 @@ typedef enum {
     BTN_PINSERVER_DETAILS_RETAIN_CONFIRM,
     BTN_PINSERVER_DETAILS_DISCARD_DELETE,
 
+    BTN_AUTH_REJECT,
+    BTN_AUTH_NEXT,
+    BTN_AUTH_ACCEPT,
+
     // NOTE: Always leave these ones last as keyboard buttons use
     // BTN_KEYBOARD_ASCII_OFFSET + <ascii-value>
     BTN_KEYBOARD_BACKSPACE,

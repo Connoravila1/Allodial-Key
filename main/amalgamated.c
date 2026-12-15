@@ -25,6 +25,9 @@ void __wrap_abort(void);
 #include "../components/libwally-core/upstream/src/amalgamation/combined.c"
 
 #include "./aes.c"
+#include "./authority.c"
+#include "./authority_pages.c"
+#include "./authority_statement.c"
 #include "./display.c"
 #include "./display_hw.c"
 #include "./fonts/DefaultFont.c"
@@ -51,6 +54,7 @@ void __wrap_abort(void);
 #include "./power.c"
 #include "./process.c"
 #include "./process/auth_user.c"
+#include "./process/authority_rpc.c"
 #include "./process/dashboard.c"
 #include "./process/debug_clean.c"
 #include "./process/debug_handshake.c"
@@ -75,6 +79,7 @@ void __wrap_abort(void);
 #include "./smoketest.c"
 #endif // CONFIG_LIBJADE
 #include "./storage.c"
+#include "./ui/authority.c"
 #include "./ui/dashboard.c"
 #include "./ui/dialogs.c"
 #include "./ui/digit_entry.c"
