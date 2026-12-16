@@ -85,9 +85,18 @@ emulator and QEMU.
   replacing a leaked everyday key (DESIGN.md sections 3 to 7).
 - Owner signatures in both forms: BIP340 with anti-exfil, and the 9,536-byte
   hash-based signature, whose randomness both sides fix so the device cannot
-  leak through it.  On the LilyGO: 1.85 s over USB, 3.2 s over Bluetooth,
+  leak through it.  On the LilyGO: 1.85 s over USB, 1.55 s over Bluetooth,
   from the host's entropy to the last byte.
 - Bluetooth LE, with a host client of our own (no outside packages).
+- Unlocking with holders instead of a PIN server (section 5).
+- The recognizer protocol (PROTOCOL.md), a reference recognizer, and holders
+  in software and on the device.
+- The browser flow: a reference site with "Sign in with your key" and the
+  holder's local app, tried in Chrome with the LilyGO signing.  The same flow
+  is on a local branch of the Avila Labs accounts server, as a second way
+  into an existing account; not deployed.
+- Fuzz harnesses for the host code, the verifiers (C and Python checked
+  against each other) and the device's own messages.
 - A command-line tool that walks all of it.
 
 
