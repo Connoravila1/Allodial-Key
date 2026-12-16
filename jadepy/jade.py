@@ -6,7 +6,8 @@ import collections
 import collections.abc
 import traceback
 import random
-import sys
+import os
+import tempfile
 
 # JadeError
 from .jade_error import JadeError
@@ -61,64 +62,54 @@ def _hexlify(data):
         return data
 
 
-try:
-    import requests
+class HolderFile:
+    """
+    The secrets Jade hands to this computer when a PIN is set, kept in a JSON file
+    {holder id (hex): secret (hex)}.  Jade asks for one back at every unlock.
+    The file is written 0600 and replaced atomically, before Jade is told the secret is stored.
+    Same format as host/authority/holder_store.py.
+    """
 
-    def _http_request(params):
-        """
-        Simple http request function which can be used when a Jade response
-        requires an external http call.
-        The default implementation used in JadeAPI._jadeRpc() below.
-        NOTE: Only available if the 'requests' dependency is available.
+    def __init__(self, path):
+        self.path = path
 
-        Callers can supply their own implementation of this call where it is required.
-
-        Parameters
-        ----------
-        data : dict
-            A dictionary structure describing the http call to make
-
-        Returns
-        -------
-        dict
-            with single key 'body', whose value is the data returned from the call
-            NOTE: if 'accept' is 'json' this will be nested json, otherwise a single
-            text/bytes field.
-        """
-        logger.debug(f'_http_request: {params}')
-        use_json = params.get('accept') in ['json', 'application/json']
-
-        # Use the first non-onion url
-        url = [url for url in params['urls'] if not url.endswith('.onion')][0]
-
-        if params['method'] == 'GET':
-            assert 'data' not in params, 'Cannot pass body to requests.get'
-            def http_call_fn(): return requests.get(url)
-        elif params['method'] == 'POST':
-            data = json.dumps(params['data']) if use_json else params['data']
-            def http_call_fn(): return requests.post(url, data)
-        else:
-            raise JadeError(1, 'Only GET and POST methods supported', params['method'])
-
+    def _load(self):
         try:
-            f = http_call_fn()
-            logger.debug(f'http_request received reply length {len(f.content)}'
-                         f' and encoding {f.encoding}')
+            with open(self.path) as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict):
+            raise ValueError(f'{self.path} is not a holder file')
+        return data
 
-            if f.status_code != 200:
-                logger.error(f'http error {f.status_code}')
-                raise ValueError(f.status_code)
+    def get(self, holder_id):
+        secret = self._load().get(holder_id.hex())
+        return bytes.fromhex(secret) if secret else None
 
-            f = f.json() if use_json else f.text if f.encoding else f.content
-        except Exception as e:
-            logging.error(e)
-            f = None
-
-        return {'body': f}
-
-except ImportError as e:
-    logger.info(e)
-    logger.info('Default _http_requests() function will not be available')
+    def save(self, holder_id, secret):
+        data = self._load()
+        data[holder_id.hex()] = secret.hex()
+        directory = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix='.holder-')  # created 0600
+        try:
+            with os.fdopen(fd, 'w') as f:
+                json.dump(data, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        dfd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
 
 
 class JadeAPI:
@@ -266,11 +257,6 @@ class JadeAPI:
         Helper to make a request/reply rpc call over the underlying transport interface.
         NOTE: interface must be 'connected'.
 
-        If the call returns an 'http_request' structure, this is handled here and the http
-        call is made, and the result is passed into the rpc method given in 'on reply'.
-        (This is repeated as many times as necessary, until a result other than an 'http_request'
-        is returned.)
-
         Parameters
         ----------
         method : str
@@ -285,9 +271,8 @@ class JadeAPI:
             Defaults to a using a pseudo-random id generated in-situ.
 
         http_request_fn : function, optional
-            A function which accepts a dict (containing a description of the http request), makes
-            the described http call, and returns the body data in an element called 'body'.
-            Defaults to _http_request() above.
+            Unused.  Jade no longer asks the client to make http requests; the argument is
+            kept so existing callers do not break.
 
         long_timeout : bool, optional
             Whether the rpc call should use an indefinitely long timeout, rather than that set on
@@ -299,42 +284,11 @@ class JadeAPI:
         -------
         dict
             The reply from the rpc call.
-            NOTE: will return the last/final reply after a sequence of calls, where 'http_request'
-            was returned and remote data was fetched and passed into a subsequent call.
         """
-        make_http_request = http_request_fn
-        while True:
-            newid = inputid if inputid else str(random.randint(100000, 999999))
-            request = self.jade.build_request(newid, method, params)
-            reply = self.jade.make_rpc_call(request, long_timeout)
-            result = self._get_result_or_raise_error(reply)
-
-            # Return most results immediately
-            if not isinstance(result, collections.abc.Mapping) or 'http_request' not in result:
-                return result
-
-            # The Jade can respond with a request for interaction with a remote
-            # http server. This is used for example in the interaction with the pinserver
-            # but the code here acts as a dumb proxy and simply makes the http request and
-            # forwards the response back to the Jade.
-            # Note: the function called to make the http-request can be passed in,
-            # or it can default to the simple _http_request() function above, if available.
-
-            # Find default http_request fn if needed
-            if not make_http_request:
-                this_module = sys.modules[__name__]
-                make_http_request = getattr(this_module, '_http_request', None)
-                assert make_http_request, 'Default _http_request() function not available'
-
-            # Make the http request
-            http_request = result['http_request']
-            http_response = make_http_request(http_request['params'])
-
-            # Loop and call Jade with the result
-            method = http_request['on-reply']
-            # If an error occurs, typically the 'error' key will be populated
-            assert 'body' in http_response, http_response
-            params = http_response['body']
+        newid = inputid if inputid else str(random.randint(100000, 999999))
+        request = self.jade.build_request(newid, method, params)
+        reply = self.jade.make_rpc_call(request, long_timeout)
+        return self._get_result_or_raise_error(reply)
 
     def ping(self):
         """
@@ -505,9 +459,13 @@ class JadeAPI:
         params = {'seed': seed}
         return self._jadeRpc('debug_set_mnemonic', params)
 
-    def auth_user(self, network, http_request_fn=None, epoch=None):
+    def auth_user(self, network, epoch=None, holder_file=None):
         """
         RPC call to authenticate the user on the hw device, for using with the network provided.
+
+        When a PIN is set Jade makes a secret and sends it to this computer, which saves it in
+        'holder_file' and then confirms to Jade; at unlock Jade sends the ids of its holders and is
+        sent back the secret of one this computer holds.  See host/authority/device.py.
 
         Parameters
         ----------
@@ -515,27 +473,68 @@ class JadeAPI:
             The name of the network intended for use - eg. 'mainnet', 'liquid', 'testnet' etc.
             This is verified against the networks allowed on the hardware.
 
-        http_request_fn : function, optional
-            Optional http-request function to pass http requests to the Jade pinserver.
-            Default behaviour is to use the '_http_request()' function which defers to the
-            'requests' module.
-            If the 'reqests' module is not available, no default http-request function is created,
-            and one must be supplied here.
-
         epoch : int, optional
             Current epoch value, in seconds.  Defaults to int(time.time()) value.
+
+        holder_file : HolderFile or str, optional
+            The holder secrets file (or its path).  Required whenever Jade needs a holder secret,
+            ie. to set a PIN or to unlock.
 
         Returns
         -------
         bool
             True is returned immediately if the hw is already unlocked for use on the given network.
-            True if the PIN is entered and verified with the remote blind pinserver.
+            True if the PIN is entered and verified.
             False if the PIN entered was incorrect.
         """
         params = {'network': network, 'epoch': epoch if epoch is not None else int(time.time())}
-        return self._jadeRpc('auth_user', params,
-                             http_request_fn=http_request_fn,
-                             long_timeout=True)
+        return self._holder_exchange(self._jadeRpc('auth_user', params, long_timeout=True), holder_file)
+
+    def _holder_exchange(self, result, holder_file):
+        """Answer Jade's holder requests until it gives a final result."""
+        if isinstance(holder_file, str):
+            holder_file = HolderFile(holder_file)
+        while isinstance(result, collections.abc.Mapping) and ('holder_store' in result or 'holder_get' in result):
+            if holder_file is None:
+                self._cancel_holder()
+                raise ValueError('Jade needs its holder secret but no holder_file was given')
+            if 'holder_store' in result:
+                req = result['holder_store']
+                hid, secret = req['id'], req['secret']
+                holder_file.save(hid, secret)  # on disk before Jade is told
+                params = {'id': hid, 'stored': True}
+            else:
+                for hid in result['holder_get']['ids']:
+                    secret = holder_file.get(hid)
+                    if secret is not None:
+                        break
+                else:
+                    self._cancel_holder()
+                    raise ValueError(f'No secret in {holder_file.path} for any of the holders of this Jade')
+                params = {'id': hid, 'secret': secret}
+            result = self._jadeRpc('authority_holder', params, long_timeout=True)
+        return result
+
+    def _cancel_holder(self):
+        """Tell Jade, which is waiting for a holder message, that we are giving up (it sends no reply)."""
+        request = self.jade.build_request(str(random.randint(100000, 999999)), 'cancel')
+        self.jade.write_request(request)
+
+    def add_holder(self, holder_file):
+        """
+        RPC call to add a holder.  Jade must be unlocked; the user confirms and enters the PIN on
+        the device, then the new secret is saved to 'holder_file' (a HolderFile) and confirmed.
+        """
+        result = self._jadeRpc('authority_add_holder', None, long_timeout=True)
+        return self._holder_exchange(result, holder_file)
+
+    def remove_holder(self, holder_id):
+        """RPC call to remove the holder with this id (bytes).  The last holder cannot be removed."""
+        return self._jadeRpc('authority_remove_holder', {'id': holder_id}, long_timeout=True)
+
+    def list_holders(self):
+        """RPC call returning the ids of the holders that can unlock Jade."""
+        return self._jadeRpc('authority_list_holders')['ids']
 
 
 class JadeInterface:

@@ -1,6 +1,6 @@
 import os
 import time
-import glob
+import tempfile
 import logging
 import argparse
 import threading
@@ -32,6 +32,9 @@ DEFAULT_SERIAL_TIMEOUT = 240
 NUM_VALUES_VERINFO = 21
 ESP32S3_CHIP_BOARDS = ['JADE_V2', 'JADE_V2C', 'TTGO_TDISPLAYS3', 'TTGO_TDISPLAYS3PROCAMERA',
                        'M5CORES3']
+
+# Holder secrets for --authuser; a fresh file per run
+HOLDER_FILE = os.path.join(tempfile.mkdtemp(prefix='jade-test-'), 'holders.json')
 
 TEST_MNEMONIC = 'fish inner face ginger orchard permit useful method fence \
 kidney chuckle party favorite sunset draw limb science crane oval letter \
@@ -126,8 +129,8 @@ def run_api_tests(jadeapi, qemu, authuser=False):
     assert rslt is True
 
     if authuser:
-        # Full user authentication with jade and pinserver (must be running)
-        rslt = jadeapi.auth_user('testnet', int(time.time()))
+        # Full user authentication with jade (PIN on the device, holder secret in a temp file)
+        rslt = jadeapi.auth_user('testnet', int(time.time()), HOLDER_FILE)
         assert rslt is True
 
     # Set mnemonic here instead of (or to override the result of) 'auth_user'
@@ -319,7 +322,7 @@ if __name__ == '__main__':
     parser.add_argument('--authuser',
                         action='store_true',
                         dest='authuser',
-                        help='Full user authentication with Jade & pinserver',
+                        help='Full user authentication with Jade',
                         default=False)
     parser.add_argument('--qemu',
                         action='store_true',
@@ -347,18 +350,9 @@ if __name__ == '__main__':
         t = threading.Thread(target=check_stuck, daemon=True)
         t.start()
 
-    # Remove PINs left over from previous test runs
-    for f in glob.glob("./*.pin"):
-        os.remove(f)
-    os.chmod('server_private_key.key', 0o600)
-
-    try:
-        info = get_jade_info()
-        if info:
-            # Tests of low-level interface and negative tests
-            run_all_jade_tests(info)
-        else:
-            assert False, 'Failed to connect to Jade over serial'
-    finally:
-        for f in glob.glob("./*.pin"):
-            os.remove(f)
+    info = get_jade_info()
+    if info:
+        # Tests of low-level interface and negative tests
+        run_all_jade_tests(info)
+    else:
+        assert False, 'Failed to connect to Jade over serial'

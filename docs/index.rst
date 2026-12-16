@@ -118,7 +118,7 @@ get_version_info reply
 * 'JADE_STATE' :
 
   - 'UNINIT' - no wallet set on the hw, mnemonic not entered, unit uninitialised.
-  - 'UNSAVED' - wallet mnemonic has been set on hw, but not yet persisted with blind pinserver.
+  - 'UNSAVED' - wallet mnemonic has been set on hw, but no PIN has yet been set to persist it.
   - 'LOCKED' - wallet set, but currently locked - requires PIN entry to unlock.
   - 'READY' - wallet set and unlocked for this interface, ready to use.
   - 'TEMP' - hw currently set with a temporary ('Emergency Restore') wallet, ready to use.
@@ -134,48 +134,6 @@ get_version_info reply
   - 'MAIN' - wallet is locked to mainnet/production networks and cannot be used on testnet or regtest networks.
   - 'TEST' - wallet is locked to testnet/regtest/localtest networks, and cannot be used on mainnet or liquid production networks.
   - 'ALL' - wallet is not (yet) locked to a specific network type.
-
-.. _update_pinserver_request:
-
-update_pinserver request
-------------------------
-
-Call to update the details of the blind pinserver used to authenticate Jade unlock attempts.
-
-.. code-block:: cbor
-
-    {
-        "id": "101",
-        "method": "update_pinserver"
-        "params": {
-            "reset_details": true,
-            "reset_certificate": true,
-            "urlA": "https://test.pinserver.com",
-            "urlB": "http://pinserveronion.com",
-            "pubkey": <33 bytes>,
-            "certificate": "<certificate pem string>"
-        }
-    }
-
-* All fields are optional (although an empty message has no effect).
-* 'reset_details' - resets to default pinserver (ie. *https://j8d.io*)
-* 'reset_certificate' - resets any additional certificate (to none)
-* 'urlA'/'urlB' - sets up to two urls for the pinserver.  (Setting only urlA will set urlB to none).
-* 'pubkey' - 33-byte EC public key of pinserver.
-
-- Note: Jade applies some validation to parameter combinations, for example it is not possible to set only 'urlB', to set 'pubkey' without at least 'urlA', to both 'set' and 'reset' fields, etc.
-
-.. _update_pinserver_reply:
-
-update_pinserver reply
-----------------------
-
-.. code-block:: cbor
-
-    {
-        "id": "101",
-        "result": true
-    }
 
 .. _set_epoch_request:
 
@@ -288,8 +246,8 @@ A call to 'auth_user' is required to unlock a Jade wallet and also to complete w
         }
     }
 
-* If completing initialisation, the call will result in the user setting a PIN (on the device) to persist the wallet with the blind pinserver. The wallet is locked to the type of network passed (ie. locked for use on mainnet and liquid production networks, OR for use on testnet/liquid-testnet/regtest networks).
-* If unlocking an initialised unit, the network passed indicates the intended network to use - an error is returned if this is inconsistent with that set when the wallet was initialised/persisted. The user will be asked to enter the PIN on the device, and the blind pinserver will be used to unlock the wallet.
+* If completing initialisation, the call will result in the user setting a PIN (on the device) to persist the wallet. Jade makes a new holder secret and sends it to the client to store (see below), before the PIN is set. The wallet is locked to the type of network passed (ie. locked for use on mainnet and liquid production networks, OR for use on testnet/liquid-testnet/regtest networks).
+* If unlocking an initialised unit, the network passed indicates the intended network to use - an error is returned if this is inconsistent with that set when the wallet was initialised/persisted. The user will be asked to enter the PIN on the device, and the secret held by the client is used with the PIN to unlock the wallet.
 * 'epoch' is optional, and if passed sets the value of the internal clock - see set_epoch_request_ above.
 * Calling 'auth_user' on a wallet that is already unlocked validates the passed network and sets any epoch value, and returns immediately without requiring user interation.
 
@@ -308,68 +266,175 @@ auth_user reply
 In this case the Jade is already/successfully logged in and the passed network is consistent with the wallet.
 Continue ahead with the further messages of the signing module.
 
-Otherwise if a message like the below is received, the given http end point must be called (POST) to authenticate the user, passing the 'data' payload to the remote blind pinserver, and passing the reply into the Jade method given.
-
-NOTE: in this instance some of 'byte' data fields may actually be hexidecimal strings - this data is opaque to the client and should simply be passed between Jade and the blind pinserver.
-
-
-auth_user reply
----------------
+Otherwise Jade needs a holder secret from the client, and replies with one of the two messages below. The secret is a 32-byte random value kept by the client (a 'holder'); it is combined with the PIN to unlock the wallet, so nothing is sent to any server. A wallet may have several holders.
 
 .. code-block:: cbor
 
     {
-        "id": "R2D2",
+        "id": "6",
         "result": {
-            "http_request": {
-                "params": {
-                    "urls": [
-                        "url": "https://jadepin.blockstream.com/get_pin",
-                        "onion": "http://mrrxtq6tjpbnbm7vh5jt6mpjctn7ggyfy5wegvbeff3x7jrznqawlmid.onion/get_pin"
-                    ],
-                    "method": "POST",
-                    "accept": "json",
-                    "data": {
-                        "data": "\"%*>PH1h<i>iAOAG4;fO)Ro/552Gt+2\":s*g2Cr`70`em!1p.oQTHFTkeDa%J2p?%k-)kG=[5>f(8&IV=X-2;Bc6-PIG$=\\2X/;odu0Ab-=B(6[K88p68<u.iin(YSGge#S0=5d%EMN6NohJ=0O[J6Og+G1cD\\PQ9$Ul!Xk]1.d9fs*16an:o>J!d0Z%].Q)m\";\\*>b6q%HOB[NU5bpZ\\Bil\\b+Gh!dl<5-0>h!@gW3ZV=ZP6i^$iIf"
-                    }
-                }
-                "on-reply": "pin"
+            "holder_store": {
+                "id": <16 bytes>,
+                "secret": <32 bytes>
             }
         }
     }
 
-The 'data' should be sent (as json) to the url provided (either is fine), and the response body forwarded to the 'pin' Jade method.
-The request should look like the below:
-
-.. _pin_request:
-
-pin request
------------
+* 'holder_store' is sent when a PIN is set. The client must save the secret durably, then confirm with an 'authority_holder' request, see below. Jade does not record the holder until it is confirmed.
 
 .. code-block:: cbor
 
     {
-        "id": "C3PO",
-        "method": "pin",
-        "params": {
-            "data": "kbt_._7o&sa2TOJU$lj.J<@oh)a?l>-CReEF5nY3HP9CdeSjEA8PCU'Hj?#e-mhV3@KE:DZhGNJL\"#L\\ObZ:s-s0R6nk':WB!WY@.\"ja($)o37B*9iHqsL4t"
+        "id": "6",
+        "result": {
+            "holder_get": {
+                "ids": [<16 bytes>, ...]
+            }
         }
     }
 
-.. _pin_reply:
+* 'holder_get' is sent when unlocking. 'ids' are the holders that can unlock the wallet; the client replies with the secret of one that it holds. If it holds none it should send a 'cancel' message.
 
-pin reply
----------
+.. _authority_holder_request:
+
+authority_holder request
+------------------------
+
+Sent in reply to 'holder_store' or 'holder_get'. After 'holder_store':
 
 .. code-block:: cbor
 
     {
-        "id": "C3PO",
+        "id": "7",
+        "method": "authority_holder",
+        "params": {
+            "id": <16 bytes>,
+            "stored": true
+        }
+    }
+
+After 'holder_get':
+
+.. code-block:: cbor
+
+    {
+        "id": "7",
+        "method": "authority_holder",
+        "params": {
+            "id": <16 bytes>,
+            "secret": <32 bytes>
+        }
+    }
+
+* The 'id' must be one Jade sent. Jade checks the secret against the holder's record before any PIN attempt is counted, so a wrong secret cannot use up the user's attempts; it is rejected with an error instead.
+
+.. _authority_holder_reply:
+
+authority_holder reply
+----------------------
+
+.. code-block:: cbor
+
+    {
+        "id": "7",
         "result": true
     }
 
-* A result of 'true' means the PIN was correct and the Jade wallet is now unlocked and ready to use.
-* A result of 'false' here would imply the entered PIN was incorrect, authentication failed, and so the wallet is still locked.
+* A result of 'true' means the PIN was correct (or, after 'holder_store', the PIN has been set) and the Jade wallet is now unlocked and ready to use.
+* A result of 'false' implies the entered PIN was incorrect, authentication failed, and so the wallet is still locked.
+* Calls that add a holder (see below) reply to a 'holder_store' in the same way.
+
+.. _authority_add_holder_request:
+
+authority_add_holder request
+----------------------------
+
+Add a holder, for example a second computer. Jade must be unlocked. The user confirms on the device and enters the PIN, then Jade replies with 'holder_store' as above and the client confirms with 'authority_holder'.
+
+.. code-block:: cbor
+
+    {
+        "id": "8",
+        "method": "authority_add_holder"
+    }
+
+.. _authority_add_holder_reply:
+
+authority_add_holder reply
+--------------------------
+
+.. code-block:: cbor
+
+    {
+        "id": "8",
+        "result": {
+            "holder_store": {
+                "id": <16 bytes>,
+                "secret": <32 bytes>
+            }
+        }
+    }
+
+* After the client's 'authority_holder' confirmation the final result is 'true' when the holder has been recorded.
+
+.. _authority_remove_holder_request:
+
+authority_remove_holder request
+-------------------------------
+
+Remove a holder. The user confirms on the device. The last holder cannot be removed.
+
+.. code-block:: cbor
+
+    {
+        "id": "9",
+        "method": "authority_remove_holder",
+        "params": {
+            "id": <16 bytes>
+        }
+    }
+
+.. _authority_remove_holder_reply:
+
+authority_remove_holder reply
+-----------------------------
+
+.. code-block:: cbor
+
+    {
+        "id": "9",
+        "result": true
+    }
+
+.. _authority_list_holders_request:
+
+authority_list_holders request
+------------------------------
+
+Get the ids of the holders that can unlock the wallet.
+
+.. code-block:: cbor
+
+    {
+        "id": "10",
+        "method": "authority_list_holders"
+    }
+
+.. _authority_list_holders_reply:
+
+authority_list_holders reply
+----------------------------
+
+.. code-block:: cbor
+
+    {
+        "id": "10",
+        "result": {
+            "ids": [<16 bytes>, ...]
+        }
+    }
+
+* An error is returned if no holder is recorded for the wallet.
 
 
 Indices and tables

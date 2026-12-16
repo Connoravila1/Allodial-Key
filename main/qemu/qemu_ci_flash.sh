@@ -33,8 +33,7 @@ qemu-system-xtensa -nographic \
 
 sleep 4
 
-git submodule update --init --depth 1 pinserver
-pip install --require-hashes -r requirements.txt -r pinserver/requirements.txt
+pip install --require-hashes -r requirements.txt
 pip install pytest
 
 # Run the tests

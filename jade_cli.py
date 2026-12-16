@@ -34,7 +34,7 @@ def with_jade_client(f):
         auth_network = kwargs.get('network') or ctx.obj.get('NETWORK')
         with JadeClient(device=device) as jade:
             if auth_network:
-                jade.auth_user(auth_network)
+                jade.auth_user(auth_network, holder_file=ctx.obj.get('HOLDER_FILE'))
             return f(jade, *args, **kwargs)
     return new_func
 
@@ -66,10 +66,13 @@ class Bip32PathParamType(click.ParamType):
 @click.option('--verbose', '-v', is_flag=True)
 @click.option('--device', default='tcp:localhost:30121',
               help='Device address to connect to')
+@click.option('--holder-file', default=None,
+              help='JSON file of holder secrets, needed to set a PIN or unlock')
 @click.pass_context
-def cli(ctx, verbose, device):
+def cli(ctx, verbose, device, holder_file):
     ctx.ensure_object(dict)
     ctx.obj['DEVICE'] = device
+    ctx.obj['HOLDER_FILE'] = holder_file
 
     if verbose:
         logging.basicConfig(level=logging.INFO)
@@ -105,33 +108,6 @@ def get_version_info(jade):
 @click.argument('epoch', type=int, default=int(time.time()))
 def set_epoch(jade, epoch):
     response = jade.set_epoch(epoch)
-    click.echo(response)
-
-
-# PINSERVER
-
-@cli.command()
-@click.option('--only', type=click.Choice(['certificate', 'details']), required=False)
-@with_jade_client
-def reset_pinserver(jade, only):
-    reset_details = (only != 'certificate')
-    reset_certificate = (only != 'details')
-    response = jade.reset_pinserver(reset_details, reset_certificate)
-    click.echo(response)
-
-
-@cli.command()
-@click.argument('url')
-@click.argument('alt_url', required=False)
-@click.option('--pubkey', type=click.File('rb'), required=False)
-@click.option('--certificate', type=click.File('r'), required=False)
-@with_jade_client
-def set_pinserver(jade, url, alt_url, pubkey, certificate):
-    if pubkey:
-        pubkey = pubkey.read()
-    if certificate:
-        certificate = certificate.read()
-    response = jade.set_pinserver(url, alt_url, pubkey, certificate)
     click.echo(response)
 
 
