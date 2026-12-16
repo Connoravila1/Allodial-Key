@@ -306,6 +306,8 @@ class TestSecurity(WebCase):
         errors = self.b.get(self.app_url + '/nope')
         for r in (page, done, errors, self.b.get(self.app_url + '/'), self.b.get(self.site_url + '/')):
             self.assertEqual(r.headers['X-Frame-Options'], 'DENY')
+            # found in Chrome: "no-referrer" makes the approval POST carry Origin: null, refused as foreign
+            self.assertEqual(r.headers['Referrer-Policy'], 'same-origin')
             self.assertIn("frame-ancestors 'none'", r.headers['Content-Security-Policy'])
         # the answer goes to the validated origin only
         self.assertIn(f"form-action {self.site_url}", done.headers['Content-Security-Policy'])

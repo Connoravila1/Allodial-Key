@@ -95,7 +95,9 @@ def origin_of(url: str) -> str:
 def security_headers(csp_extra: str = "style-src 'unsafe-inline'; form-action 'self'") -> dict:
     return {'X-Frame-Options': 'DENY',
             'Content-Security-Policy': f"default-src 'none'; {csp_extra}; frame-ancestors 'none'; base-uri 'none'",
-            'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store'}
+            # same-origin, not no-referrer: under no-referrer a browser sends "Origin: null" on the
+            # approval page's own POST, which the origin check (rightly) refuses
+            'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Cache-Control': 'no-store'}
 
 
 def page(title: str, body: str) -> bytes:
