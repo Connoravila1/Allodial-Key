@@ -91,7 +91,7 @@ emulator and QEMU.
 - A command-line tool that walks all of it.
 
 
-## 5. Unlocking the device (built for one holder: a computer)
+## 5. Unlocking the device (built)
 
 "Unlocking" means the device loads the seed into its memory so it can sign;
 it unlocks nothing outside the device.  The seed is stored locked by two
@@ -109,11 +109,15 @@ set, hands both to the computer, and records the id and a tag of the secret
 only after the computer confirms it saved them; at unlock it names the id and
 gets the secret back, refuses a wrong one before any PIN attempt is counted,
 and derives the key that opens the seed from the PIN and the secret together.
-The phone, and a locked copy per holder, are not built.
 
-The device keeps one locked copy per holder, so a computer and a phone can
-each unlock it.  Adding a holder needs an unlocked device; removing one makes
-a lost phone useless against the device without touching any key.  Requiring
+Up to four holders.  The seed is stored under a random wallet key, and each
+holder has its own copy of that key, locked by the PIN and that holder's
+secret, so a computer and a phone can each unlock it.  One PIN attempt
+counter is shared.  Adding a holder needs an unlocked device and the PIN
+entered again on it; removing one (never the last) makes a lost phone
+useless against the device without touching any key.  Changing the PIN
+keeps only the holder in use, since the device cannot re-lock the others'
+copies without their secrets; it warns first.  The phone app is not built.  Requiring
 two holders at once is possible later.  Nothing here changes the key tree or
 anything a recognizer sees.
 
