@@ -24,7 +24,7 @@
 #endif
 
 // This should be the size of the largest valid output message.
-// Used by ble and serial when sending messages. (pinserver handshake)
+// Used by ble and serial when sending messages.
 #define MAX_OUTPUT_MSG_SIZE (1024 * 3)
 
 // Cbor encoding function prototype

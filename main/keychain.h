@@ -60,7 +60,6 @@ bool keychain_is_network_type_consistent(const network_type_t network_type);
 
 // mnemonic returned should be freed by caller with wally_free_string
 void keychain_get_new_mnemonic(char** mnemonic, size_t nwords);
-WARN_UNUSED_RESULT bool keychain_get_new_privatekey(uint8_t* privatekey, size_t size);
 
 bool keychain_has_pin(void);
 uint8_t keychain_pin_attempts_remaining(void);

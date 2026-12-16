@@ -9,7 +9,7 @@ and, if you allow it, one everyday branch.
 Device commands (each is shown on the device and needs your accept; the pages
 are printed here too, for a device whose screen you cannot read):
   info                                  firmware version and state
-  unlock [--network mainnet]            PIN unlock (talks to the PIN server via this computer)
+  unlock [--network mainnet]            PIN unlock, with this computer's holder secret (holder-secrets.json in --home)
   test-seed                             DEBUG BUILDS ONLY: load the public test mnemonic
   watchonly                             fetch and keep the wallet's watch-only key
   everyday GENERATION                   fetch and keep the wallet's everyday branch for GENERATION
@@ -51,6 +51,7 @@ from . import keys as K
 from . import screen
 from .device import Device, DeviceError
 from .holder import DeviceHolder, HolderError, SoftwareHolder
+from .holder_store import HolderFile, HolderFileError
 from .message import MessageError, check, message_hash, verify, verify_owner_message, verify_owner_replace
 from .secp import schnorr_sign, xonly_pubkey
 from .server import Client
@@ -284,7 +285,8 @@ def main(argv=None):
                     print(f'{k:24} {v}')
             elif a.cmd == 'unlock':
                 print('Enter your PIN on the device...')
-                print('unlocked' if dev.auth_user(a.network) else 'not unlocked')
+                holders = HolderFile(home._file('holder-secrets.json'))
+                print('unlocked' if dev.auth_user(a.network, holder=holders) else 'not unlocked')
             elif a.cmd == 'test-seed':
                 print('The device shows "Warning: debug wallet": press Continue...')
                 dev.debug_set_mnemonic(TEST_MNEMONIC)
@@ -329,7 +331,7 @@ def main(argv=None):
                 print(f'new everyday key {new.hex()}  (generation {a.generation})')
                 print(f'signature        {sig.sig.hex()}  (anti-exfil checked)')
                 print(f'hash signature   ({len(sig.hash_sig)} bytes, checked) in {out}')
-    except (DeviceError, MessageError, HolderError, ValueError, OSError) as e:
+    except (DeviceError, MessageError, HolderError, HolderFileError, ValueError, OSError) as e:
         print(f'refused: {e}')
         return 1
     return 0

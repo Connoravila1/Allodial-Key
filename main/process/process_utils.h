@@ -13,25 +13,6 @@
 #define DEBUG_CI_DEFAULT_PIN 12345
 #endif
 
-#define MAX_REQUEST_URLS 2
-
-#define CLIENT_REQUEST_TYPE_HTTP "http_request"
-
-typedef struct {
-    const char* urls[MAX_REQUEST_URLS];
-    const char* request_type;
-    const char* certificate;
-    const char* method;
-    const char* accept;
-    union {
-        const char* strdata;
-        const uint8_t* rawdata;
-    };
-    const char* on_reply;
-    size_t rawdata_len; // zero implies may be char data
-    uint8_t num_urls;
-} client_data_request_t;
-
 #define HAS_NO_CURRENT_MESSAGE(process)                                                                                \
     (process && !process->ctx.cbor && !process->ctx.cbor_len && process->ctx.source == SOURCE_NONE)
 
@@ -85,9 +66,5 @@ bool jade_process_check_network(jade_process_t* process, CborValue* params, netw
 
 // Common parameter extraction/handling
 int params_set_epoch_time(CborValue* params, const char** errmsg);
-
-// A message reply which is actually a request for more data from the client
-// 'ctx' should be a 'client_data_request_t' struct as above
-void client_data_request_reply(const void* ctx, CborEncoder* container);
 
 #endif /* PROCESS_UTILS_H_ */

@@ -4,7 +4,7 @@ A minimal signing-device core derived from the Blockstream Jade firmware
 (GPL3). All Bitcoin/Liquid wallet functionality, the camera and QR code
 handling, wifi, over-the-air updates and USB mass storage have been removed.
 What remains is the device framework: display, input and GUI, secure
-storage, PIN entry (still with the blind pinserver, to be replaced: see
+storage, PIN entry (combined with a secret kept by your own computer: see
 docs/PROJECT.md section 5), BIP39 mnemonic generation and restore (with an
 optional BIP39 passphrase), the CBOR RPC framework over serial and Bluetooth
 LE, and the qemu and libjade development targets.

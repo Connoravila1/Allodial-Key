@@ -626,28 +626,9 @@ uint8_t keychain_pin_attempts_remaining(void) { return storage_get_counter(); }
 void keychain_erase_encrypted(void)
 {
     storage_erase_encrypted_blob();
+    storage_erase_holder();
     keychain_clear_network_type_restriction();
     has_encrypted_blob = false;
-}
-
-bool keychain_get_new_privatekey(uint8_t* privatekey, const size_t size)
-{
-    if (!privatekey || size != EC_PRIVATE_KEY_LEN) {
-        return false;
-    }
-
-    for (size_t attempts = 0; attempts < 4; ++attempts) {
-        get_random(privatekey, size);
-
-        if (wally_ec_private_key_verify(privatekey, size) == WALLY_OK) {
-            JADE_LOGD("Created new random private key");
-            return true;
-        }
-    }
-
-    // Exhausted attempts
-    JADE_LOGE("Exhausted attempts creating new private key");
-    return false;
 }
 
 void keychain_init_cache(void)

@@ -86,13 +86,11 @@ uint32_t main_thread_action = MAIN_THREAD_ACTIVITY_NONE;
 #ifdef CONFIG_DEBUG_MODE
 void debug_set_mnemonic_process(void* process_ptr);
 void debug_clean_reset_process(void* process_ptr);
-void debug_handshake(void* process_ptr);
 #ifdef CONFIG_DEBUG_UNATTENDED_CI
 void debug_set_pin_process(void* process_ptr);
 #endif
 bool debug_selfcheck(jade_process_t* process);
 #endif
-void update_pinserver_process(void* process_ptr);
 void auth_user_process(void* process_ptr);
 void authority_get_pubkey_process(void* process_ptr);
 void authority_sign_process(void* process_ptr);
@@ -132,17 +130,11 @@ gui_activity_t* make_wallet_erase_pin_options_activity(gui_view_node_t** pin_tex
 gui_activity_t* make_bip39_passphrase_prefs_activity(
     gui_view_node_t** frequency_textbox, gui_view_node_t** method_textbox);
 
-gui_activity_t* make_pinserver_activity(void);
-
 gui_activity_t* make_session_activity(void);
 
 // Wallet initialisation functions
 bool derive_keychain(bool temporary_restore, const char* mnemonic);
 void initialise_with_mnemonic(bool temporary_restore);
-
-// Updating Pinserver settings
-void show_pinserver_details(void);
-bool reset_pinserver(void);
 
 // Version info reply
 void build_version_info_reply(const void* ctx, CborEncoder* container);
@@ -330,9 +322,6 @@ static void dispatch_message(jade_process_t* process)
     } else if (IS_METHOD("logout")) {
         JADE_LOGD("Received logout message");
         process_logout_request(process);
-    } else if (IS_METHOD("update_pinserver")) {
-        JADE_LOGD("Received update to pinserver details");
-        task_function = update_pinserver_process;
     } else if (IS_METHOD("auth_user")) {
         JADE_LOGD("Received auth-user request");
         task_function = auth_user_process;
@@ -357,8 +346,6 @@ static void dispatch_message(jade_process_t* process)
         task_function = debug_clean_reset_process;
     } else if (IS_METHOD("debug_set_mnemonic")) {
         task_function = debug_set_mnemonic_process;
-    } else if (IS_METHOD("debug_handshake")) {
-        task_function = debug_handshake;
 
 #ifdef CONFIG_DEBUG_UNATTENDED_CI
     } else if (IS_METHOD("debug_set_pin")) {
@@ -381,7 +368,7 @@ static void dispatch_message(jade_process_t* process)
             task_function = authority_get_everyday_process;
         } else if (IS_METHOD("authority_replace")) {
             task_function = authority_replace_process;
-        } else if (IS_METHOD("pin") || IS_METHOD("authority_signature")) {
+        } else if (IS_METHOD("authority_holder") || IS_METHOD("authority_signature")) {
             // Methods we only expect as part of a multi-message protocol
             jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR, "Unexpected method");
         } else {
@@ -919,22 +906,6 @@ static void handle_flip_orientation(void)
     }
 }
 
-static void handle_pinserver_reset(void)
-{
-    if (keychain_has_pin()) {
-        // Not allowed if wallet initialised
-        await_error_3("Reset Oracle not", "permitted once", "wallet initialized");
-        return;
-    }
-
-    const char* question[] = { "Reset Oracle details", "and certificate?" };
-    if (await_yesno_activity("Reset Oracle", question, 2, false)) {
-        if (!reset_pinserver()) {
-            await_error("Error resetting Oracle");
-        }
-    }
-}
-
 // Device info
 static void handle_storage(void)
 {
@@ -1048,7 +1019,6 @@ static void handle_settings(const bool startup_menu)
             break;
 
         case BTN_SETTINGS_DEVICE_EXIT:
-        case BTN_SETTINGS_PINSERVER_EXIT:
             // Change to base 'Settings' menu
             act = create_settings_menu(startup_menu);
             break;
@@ -1084,11 +1054,6 @@ static void handle_settings(const bool startup_menu)
         case BTN_SETTINGS_DISPLAY:
             // Change to 'Device' menu
             act = make_display_settings_activity();
-            break;
-
-        case BTN_SETTINGS_PINSERVER:
-            // Change to 'PinServer' menu
-            act = make_pinserver_activity();
             break;
 
         // Screen handling
@@ -1152,14 +1117,6 @@ static void handle_settings(const bool startup_menu)
             // setup process may have invalidated the menu screens/activities we are using in this loop.
             // ofc if the user declines starting the process, staying in the loop is fine/correct.
             done = offer_temporary_wallet_login();
-            break;
-
-        case BTN_SETTINGS_PINSERVER_SHOW:
-            show_pinserver_details();
-            break;
-
-        case BTN_SETTINGS_PINSERVER_RESET:
-            handle_pinserver_reset();
             break;
 
 #ifdef CONFIG_BOARD_TYPE_JADE_ANY

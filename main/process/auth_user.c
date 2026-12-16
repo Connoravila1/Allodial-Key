@@ -19,11 +19,11 @@
 void initialise_with_mnemonic(bool temporary_restore);
 void get_passphrase(char* passphrase, size_t passphrase_len);
 
-// Pinserver interaction
-bool pinclient_get(
-    jade_process_t* process, const uint8_t* pin, const size_t pin_len, uint8_t* finalaes, const size_t finalaes_len);
-bool pinclient_set(
-    jade_process_t* process, const uint8_t* pin, const size_t pin_len, uint8_t* finalaes, const size_t finalaes_len);
+// Holder (second factor kept by the user's computer) interaction
+bool holder_get(
+    jade_process_t* process, const uint8_t* pin, const size_t pin_len, uint8_t* aeskey, const size_t aes_len);
+bool holder_set(
+    jade_process_t* process, const uint8_t* pin, const size_t pin_len, uint8_t* aeskey, const size_t aes_len);
 
 // Whether we want to change the PIN on the next unlock
 static bool change_pin_requested = false;
@@ -175,9 +175,10 @@ static bool get_pin_get_aeskey(jade_process_t* process, const char* title, uint8
     const char* message[] = { "Checking..." };
     display_message_activity(message, 1);
 
-    // Do the pinserver 'getpin' process
-    // NOTE: in case of server or networking error, the reply message will be sent
-    return pinclient_get(process, pin, pin_len, aeskey, aes_len);
+    // Ask the holder for its secret and combine it with the PIN
+    // NOTE: if the holder is missing or wrong, the reply message will be sent
+    // (and no PIN attempt is used: the keychain has not been touched)
+    return holder_get(process, pin, pin_len, aeskey, aes_len);
 }
 
 static bool set_pin_get_aeskey(jade_process_t* process, const char* title, uint8_t* pin, const size_t pin_len,
@@ -251,9 +252,9 @@ static bool set_pin_get_aeskey(jade_process_t* process, const char* title, uint8
     const char* message[] = { "Persisting PIN data..." };
     display_message_activity(message, 1);
 
-    // Do the pinserver 'setpin' process
-    // NOTE: in case of server or networking error, the reply message will be sent
-    return pinclient_set(process, pin, pin_len, aeskey, aes_len);
+    // Make a new holder secret, have the host store it, and combine it with the PIN
+    // NOTE: if the host does not confirm, the reply message will be sent
+    return holder_set(process, pin, pin_len, aeskey, aes_len);
 }
 
 static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_change_confirmation)
@@ -261,7 +262,7 @@ static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_c
     JADE_ASSERT(process);
 
     // At this point we should have encrypted keys persisted in the flash but
-    // *NOT* have any keys in-memory.  We need the pinserver data to decrypt.
+    // *NOT* have any keys in-memory.  We need the holder's secret to decrypt.
     JADE_ASSERT(!keychain_get());
     JADE_ASSERT(keychain_has_pin());
     bool rslt = false;
@@ -273,12 +274,12 @@ static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_c
     uint8_t aeskey_new[AES_KEY_LEN_256];
     SENSITIVE_PUSH(aeskey_new, sizeof(aeskey_new));
 
-    // Do the pinserver 'getpin' process
+    // Get the PIN and the holder's secret
     const char* unlock_pin_msg = suppress_pin_change_confirmation ? "Enter Current PIN" : "Unlock Jade";
     char unlock_pin_title[40]; // sufficient
     make_pin_title(process->ctx.source, unlock_pin_msg, unlock_pin_title, sizeof(unlock_pin_title));
     if (!get_pin_get_aeskey(process, unlock_pin_title, pin, sizeof(pin), aeskey, sizeof(aeskey))) {
-        // User abandoned entering PIN, or some sort of server or networking/connection error
+        // User abandoned entering PIN, or the holder was missing or refused
         // NOTE: reply message will have already been sent
         goto cleanup;
     }
@@ -333,7 +334,7 @@ static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_c
             char new_pin_title[40]; // sufficient
             make_pin_title(process->ctx.source, "Enter New PIN", new_pin_title, sizeof(new_pin_title));
             if (set_pin_get_aeskey(process, new_pin_title, pin, sizeof(pin), aeskey_new, sizeof(aeskey_new))) {
-                JADE_LOGI("PIN changed on server");
+                JADE_LOGI("PIN changed");
                 if (keychain_reencrypt(aeskey, sizeof(aeskey), aeskey_new, sizeof(aeskey_new))) {
                     await_message("PIN changed");
                 } else {
@@ -379,11 +380,11 @@ static bool set_pin_save_keys(jade_process_t* process)
     debug_pin_ctx.has_new_pin = false; // Ignore pending test PIN change during wallet setup
 #endif
 
-    // Do the pinserver 'setpin' process
+    // Get the new PIN and set a new holder
     char new_pin_title[40]; // sufficient
     make_pin_title(process->ctx.source, "Enter New PIN", new_pin_title, sizeof(new_pin_title));
     if (!set_pin_get_aeskey(process, new_pin_title, pin, sizeof(pin), aeskey, sizeof(aeskey))) {
-        // User abandoned entering PIN, or some sort of server or networking/connection error
+        // User abandoned entering PIN, or the holder was missing or refused
         // NOTE: reply message will have already been sent
         goto cleanup;
     }
@@ -495,7 +496,7 @@ void auth_user_process(void* process_ptr)
         }
     } else {
         // Jade hw is not fully initialised - if we have an 'in-memory' mnemonic
-        // then offer to persist that (with PIN and key derived with the pinserver)
+        // then offer to persist that (with PIN and the key derived with a holder)
         if (!keychain_get()) {
             // No (in-memory) mnemonic has been set, offer to do that now
             // (This is not ideal as can take a long time and host app is

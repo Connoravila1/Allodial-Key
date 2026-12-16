@@ -16,17 +16,12 @@ static const char* NVS_KEYS_PARTITION_LABEL = "nvs_key";
 
 static const char* const DEFAULT_NAMESPACE = "PIN";
 
-static const char* PIN_PRIVATEKEY_FIELD = "privatekey";
 static const char* PIN_COUNTER_FIELD = "counter";
-static const char* REPLAY_COUNTER_FIELD = "antireplay";
 static const char* BLOB_FIELD = "blob";
 static const char* KEY_FLAGS_FIELD = "keyflags";
 static const char* WALLET_ERASE_PIN = "walleterasepin";
 
-static const char* USER_PINSERVER_URL_A = "pinsvrurlA";
-static const char* USER_PINSERVER_URL_B = "pinsvrurlB";
-static const char* USER_PINSERVER_PUBKEY = "pinsvrpubkey";
-static const char* USER_PINSERVER_CERT = "pinsvrcert";
+static const char* HOLDER_FIELD = "holder";
 
 static const char* NETWORK_TYPE_FIELD = "networktype";
 static const char* IDLE_TIMEOUT_FIELD = "idletimeout";
@@ -448,35 +443,6 @@ void storage_key_name_make_valid(char* name)
     JADE_ASSERT(pch > name);
 }
 
-bool storage_get_pin_privatekey(uint8_t* privatekey, const size_t key_len)
-{
-    JADE_ASSERT(privatekey);
-    JADE_ASSERT(key_len == EC_PRIVATE_KEY_LEN);
-    if (!read_blob_fixed(DEFAULT_NAMESPACE, PIN_PRIVATEKEY_FIELD, privatekey, key_len)) {
-        return false;
-    }
-
-    const int wret = wally_ec_private_key_verify(privatekey, key_len);
-    if (wret != WALLY_OK) {
-        JADE_LOGE("wally_ec_private_key_verify() failed: %u", wret);
-        return false;
-    }
-    return true;
-}
-
-bool storage_set_pin_privatekey(const uint8_t* privatekey, const size_t key_len)
-{
-    JADE_ASSERT(privatekey);
-    JADE_ASSERT(key_len == EC_PRIVATE_KEY_LEN);
-
-    const int wret = wally_ec_private_key_verify(privatekey, key_len);
-    if (wret != WALLY_OK) {
-        JADE_LOGE("wally_ec_private_key_verify() failed: %u", wret);
-        return false;
-    }
-    return store_blob(DEFAULT_NAMESPACE, PIN_PRIVATEKEY_FIELD, privatekey, key_len);
-}
-
 bool storage_set_encrypted_blob(const uint8_t* encrypted, const size_t encrypted_len)
 {
     JADE_ASSERT(encrypted);
@@ -528,106 +494,6 @@ uint8_t storage_get_counter(void)
     uint8_t counter = 0;
     return read_blob_fixed(DEFAULT_NAMESPACE, PIN_COUNTER_FIELD, &counter, sizeof(counter)) ? counter : 0;
 }
-
-bool storage_get_replay_counter(uint32_t* replay_counter)
-{
-    // returns the latest counter and increments the one on flash for next use.
-    // Note that the replay counter is never reset, only incremented.
-    // if no counter is set (i.e. brand new device), we create one set to 0.
-    JADE_ASSERT(replay_counter);
-
-    nvs_handle handle;
-    STORAGE_OPEN(handle, DEFAULT_NAMESPACE, NVS_READWRITE);
-    uint32_t j = UINT32_MAX;
-    esp_err_t err = nvs_get_u32(handle, REPLAY_COUNTER_FIELD, &j);
-    if (err != ESP_OK) {
-        if (err != ESP_ERR_NVS_NOT_FOUND) {
-            JADE_LOGE("nvs_get_u32() for %s failed: %u", REPLAY_COUNTER_FIELD, err);
-            nvs_close(handle);
-            return false;
-        }
-        JADE_LOGI("nvs_get_u32() for %s - not found", REPLAY_COUNTER_FIELD);
-        j = 0;
-    }
-    JADE_ASSERT(j < UINT32_MAX);
-
-    *replay_counter = j;
-    err = nvs_set_u32(handle, REPLAY_COUNTER_FIELD, j + 1);
-    if (err != ESP_OK) {
-        JADE_LOGE("nvs_set_u32() for %s failed: %u", REPLAY_COUNTER_FIELD, err);
-        nvs_close(handle);
-        return false;
-    }
-    STORAGE_COMMIT(handle);
-    STORAGE_CLOSE(handle);
-    return true;
-}
-
-bool storage_set_pinserver_details(const char* urlA, const char* urlB, const uint8_t* pubkey, const size_t pubkey_len,
-    const storage_pin_privkey_action_t privkey_action)
-{
-    JADE_ASSERT(urlA && urlB);
-    JADE_ASSERT(privkey_action == STORAGE_PIN_KEEP_PRIVKEY || privkey_action == STORAGE_PIN_ERASE_PRIVKEY);
-
-    // Commit all values, or none
-    nvs_handle handle;
-    STORAGE_OPEN(handle, DEFAULT_NAMESPACE, NVS_READWRITE);
-    STORAGE_SET_STRING(handle, USER_PINSERVER_URL_A, urlA);
-    STORAGE_SET_STRING(handle, USER_PINSERVER_URL_B, urlB);
-    if (privkey_action == STORAGE_PIN_ERASE_PRIVKEY) {
-        STORAGE_ERASE(handle, PIN_PRIVATEKEY_FIELD); // Re-create on first use later
-    }
-
-    // Pubkey is optional (as just server public address may change)
-    if (pubkey && pubkey_len > 0) {
-        STORAGE_SET_BLOB(handle, USER_PINSERVER_PUBKEY, pubkey, pubkey_len);
-    }
-    STORAGE_COMMIT(handle);
-    STORAGE_CLOSE(handle);
-    return true;
-}
-
-bool storage_get_pinserver_urlA(char* url, const size_t len, size_t* written)
-{
-    return read_string(DEFAULT_NAMESPACE, USER_PINSERVER_URL_A, url, len, written);
-}
-
-bool storage_get_pinserver_urlB(char* url, const size_t len, size_t* written)
-{
-    return read_string(DEFAULT_NAMESPACE, USER_PINSERVER_URL_B, url, len, written);
-}
-
-bool storage_get_pinserver_pubkey(uint8_t* pubkey, const size_t pubkey_len)
-{
-    return read_blob_fixed(DEFAULT_NAMESPACE, USER_PINSERVER_PUBKEY, pubkey, pubkey_len);
-}
-
-bool storage_erase_pinserver_details(const storage_pin_privkey_action_t privkey_action)
-{
-    JADE_ASSERT(privkey_action == STORAGE_PIN_KEEP_PRIVKEY || privkey_action == STORAGE_PIN_ERASE_PRIVKEY);
-
-    // Erase all of the pinserver fields, or none of them
-    nvs_handle handle;
-    STORAGE_OPEN(handle, DEFAULT_NAMESPACE, NVS_READWRITE);
-    STORAGE_ERASE(handle, USER_PINSERVER_URL_A);
-    STORAGE_ERASE(handle, USER_PINSERVER_URL_B);
-    STORAGE_ERASE(handle, USER_PINSERVER_PUBKEY);
-    if (privkey_action == STORAGE_PIN_ERASE_PRIVKEY) {
-        STORAGE_ERASE(handle, PIN_PRIVATEKEY_FIELD); // Re-create on first use later
-    }
-    STORAGE_COMMIT(handle);
-    STORAGE_CLOSE(handle);
-    return true;
-}
-
-bool storage_set_pinserver_cert(const char* cert) { return store_string(DEFAULT_NAMESPACE, USER_PINSERVER_CERT, cert); }
-
-bool storage_get_pinserver_cert(char* cert, const size_t len, size_t* written)
-{
-    return read_string(DEFAULT_NAMESPACE, USER_PINSERVER_CERT, cert, len, written);
-}
-
-bool storage_erase_pinserver_cert(void) { return erase_key(DEFAULT_NAMESPACE, USER_PINSERVER_CERT); }
 
 bool storage_set_network_type_restriction(network_type_t networktype)
 {
@@ -697,4 +563,21 @@ bool storage_get_wallet_erase_pin(uint8_t* pin, const size_t pin_len)
 }
 
 bool storage_erase_wallet_erase_pin(void) { return erase_key(DEFAULT_NAMESPACE, WALLET_ERASE_PIN); }
+
+// The holder id and tag, as one blob: id || tag
+bool storage_set_holder(const uint8_t* id_and_tag, const size_t len)
+{
+    JADE_ASSERT(id_and_tag);
+    JADE_ASSERT(len == HOLDER_RECORD_LEN);
+    return store_blob(DEFAULT_NAMESPACE, HOLDER_FIELD, id_and_tag, len);
+}
+
+bool storage_get_holder(uint8_t* id_and_tag, const size_t len)
+{
+    JADE_ASSERT(id_and_tag);
+    JADE_ASSERT(len == HOLDER_RECORD_LEN);
+    return read_blob_fixed(DEFAULT_NAMESPACE, HOLDER_FIELD, id_and_tag, len);
+}
+
+bool storage_erase_holder(void) { return erase_key(DEFAULT_NAMESPACE, HOLDER_FIELD); }
 #endif // AMALGAMATED_BUILD

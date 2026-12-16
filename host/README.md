@@ -35,6 +35,10 @@ $C verify-owner OWNER HASHKEY shop.example "Pay 40 USD" SIG authority-home/owner
 $C replace shop.example 1          # "the computer leaked": move to generation 1
 ```
 
+## Unlocking
+
+`unlock` asks the device to load the wallet: you type the PIN on the device, and the computer supplies the second factor, a 32-byte secret the device made when the PIN was set and handed over once, over the same cable or Bluetooth link.  It is kept in `holder-secrets.json` in `--home` (readable only by you; written to disk before the device is told it is stored).  The device keeps only a tag to recognise the secret, so it cannot unlock without this computer, and a wrong secret is refused before it costs a PIN attempt.  If the file is lost, restore the device from its seed words.
+
 ## Protocol
 
 Version 0 of the recognizer protocol, [../docs/PROTOCOL.md](../docs/PROTOCOL.md).  Run a site, then use

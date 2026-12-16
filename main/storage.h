@@ -18,10 +18,8 @@
 #define KEY_FLAGS_USER_TO_ENTER_PASSPHRASE 0x2
 #define KEY_FLAGS_WORDLIST_PASSPHRASE 0x4
 
-#define MAX_PINSVR_CERTIFICATE_LENGTH 2048
-#define MAX_PINSVR_URL_LENGTH 120
-
-typedef enum { STORAGE_PIN_KEEP_PRIVKEY, STORAGE_PIN_ERASE_PRIVKEY } storage_pin_privkey_action_t;
+// Holder id (16 bytes) followed by the holder tag (32 bytes)
+#define HOLDER_RECORD_LEN 48
 
 WARN_UNUSED_RESULT bool storage_init(void);
 bool storage_erase(void);
@@ -29,15 +27,11 @@ bool storage_get_stats(size_t* entries_used, size_t* entries_free);
 bool storage_key_name_valid(const char* name);
 void storage_key_name_make_valid(char* name);
 
-bool storage_set_pin_privatekey(const uint8_t* privatekey, size_t key_len);
-bool storage_get_pin_privatekey(uint8_t* privatekey, size_t key_len);
-
 bool storage_set_encrypted_blob(const uint8_t* encrypted, size_t encrypted_len);
 bool storage_get_encrypted_blob(uint8_t* encrypted, size_t encrypted_len, size_t* written);
 bool storage_decrement_counter(void);
 bool storage_restore_counter(void);
 uint8_t storage_get_counter(void);
-bool storage_get_replay_counter(uint32_t* replay_counter);
 bool storage_erase_encrypted_blob(void);
 
 bool storage_set_key_flags(uint8_t flags);
@@ -47,16 +41,9 @@ bool storage_set_wallet_erase_pin(const uint8_t* pin, size_t pin_len);
 bool storage_get_wallet_erase_pin(uint8_t* pin, size_t pin_len);
 bool storage_erase_wallet_erase_pin(void);
 
-bool storage_set_pinserver_details(const char* urlA, const char* urlB, const uint8_t* pubkey, size_t pubkey_len,
-    storage_pin_privkey_action_t privkey_action);
-bool storage_get_pinserver_urlA(char* url, size_t len, size_t* written);
-bool storage_get_pinserver_urlB(char* url, size_t len, size_t* written);
-bool storage_get_pinserver_pubkey(uint8_t* pubkey, size_t pubkey_len);
-bool storage_erase_pinserver_details(storage_pin_privkey_action_t privkey_action);
-
-bool storage_set_pinserver_cert(const char* cert);
-bool storage_get_pinserver_cert(char* cert, size_t len, size_t* written);
-bool storage_erase_pinserver_cert(void);
+bool storage_set_holder(const uint8_t* id_and_tag, size_t len);
+bool storage_get_holder(uint8_t* id_and_tag, size_t len);
+bool storage_erase_holder(void);
 
 bool storage_set_network_type_restriction(network_type_t networktype);
 network_type_t storage_get_network_type_restriction(void);

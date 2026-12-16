@@ -505,63 +505,6 @@ class JadeAPI:
         params = {'seed': seed}
         return self._jadeRpc('debug_set_mnemonic', params)
 
-    def set_pinserver(self, urlA=None, urlB=None, pubkey=None, cert=None):
-        """
-        RPC call to explicitly set (override) the details of the blind pinserver used to
-        authenticate the PIN entered on the Jade unit.
-        This data is recorded in the hw flash, and returned to the caller when authenticating
-        (in auth_user(), below).
-
-        Parameters
-        ----------
-        urlA : str, optional
-            The primary url of the pinserver to use.
-
-        urlB : str, optional
-            Any secondary url of the pinserver to use.
-
-        pubkey : bytes, optional
-            The public key used to verify pinserver signed payloads.
-
-        cert : bytes, optional
-            Any additional certificate required to verify the pinserver identity.
-
-        Returns
-        -------
-        bool
-            True on success.
-        """
-        params = {}
-        if urlA is not None or urlB is not None:
-            params['urlA'] = urlA
-            params['urlB'] = urlB
-        if pubkey is not None:
-            params['pubkey'] = pubkey
-        if cert is not None:
-            params['certificate'] = cert
-        return self._jadeRpc('update_pinserver', params)
-
-    def reset_pinserver(self, reset_details, reset_certificate):
-        """
-        RPC call to reset any formerly overridden pinserver details to their defaults.
-
-        Parameters
-        ----------
-        reset_details : bool, optional
-            If set, any overridden urls and pubkey are reset to their defaults.
-
-        reset_certificate : bool, optional
-            If set, any additional certificate is reset (to None).
-
-        Returns
-        -------
-        bool
-            True on success.
-        """
-        params = {'reset_details': reset_details,
-                  'reset_certificate': reset_certificate}
-        return self._jadeRpc('update_pinserver', params)
-
     def auth_user(self, network, http_request_fn=None, epoch=None):
         """
         RPC call to authenticate the user on the hw device, for using with the network provided.

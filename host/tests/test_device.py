@@ -13,14 +13,18 @@ Python implementation of the key tree (authority/keys.py) and of the
 anti-exfil standard (authority/secp.py).
 """
 
+import json
 import os
 import random
+import stat
+import tempfile
 import unittest
 
 from authority import keys as K
 from authority import hashsig as hs
 from authority import screen
 from authority.device import Device, DeviceError, OwnerSignature
+from authority.holder_store import HolderFile, HolderFileError
 from authority.message import (MessageError, context_valid, message_hash, message_valid, verify, verify_owner_message,
                                verify_owner_replace, verify_replace)
 from authority.secp import ae_host_commit, ae_host_verify, ae_sign, ae_signer_commit, schnorr_sign, xonly_pubkey
@@ -30,6 +34,7 @@ SEED = K.bip39_seed(MNEMONIC)
 BAD_PARAMETERS = -32602
 PROTOCOL_ERROR = -32001
 USER_CANCELLED = -32000
+HW_LOCKED = -32002
 MAXI = 2**31 - 1
 
 INTERACTIVE = os.environ.get('INTERACTIVE') == '1'
@@ -328,6 +333,177 @@ class DeviceTests(unittest.TestCase):
         with self.assertRaises(DeviceError) as cm:
             self.dev.get_everyday(9)
         self.assertEqual(cm.exception.code, USER_CANCELLED)
+
+
+DEBUG_PIN = 12345  # the unattended build's built-in PIN (DEBUG_CI_DEFAULT_PIN)
+
+
+class HolderTests(unittest.TestCase):
+    """The device's second unlock factor: a secret kept by this computer.
+
+    Needs the unattended CI build (it types the PIN itself) and wipes the
+    device's stored wallet, so it is skipped on anything else.  Each test
+    starts from a real PIN-protected wallet: the test seed loaded as a
+    persisted wallet (debug_set_mnemonic, temporary_wallet false), then
+    auth_user, which sets the PIN through the real holder_set path; then
+    'logout' locks it again.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.dev = connect()
+            cls.dev.version_info()
+        except (OSError, TimeoutError) as e:
+            raise unittest.SkipTest(f'no device: {e}')
+        if INTERACTIVE:
+            cls.dev.close()
+            raise unittest.SkipTest('needs the unattended CI build')
+        if 'JADE_PIN_ATTEMPTS' not in cls.dev.version_info():
+            cls.dev.close()
+            raise unittest.SkipTest('needs a debug build')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dev.call('debug_clean_reset')
+        cls.dev.debug_set_mnemonic(MNEMONIC)  # as the other tests expect
+        cls.dev.close()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, 'holder', 'holder-secrets.json')
+        self.holder = HolderFile(self.path)
+        self.dev.call('debug_clean_reset')
+        self.dev.debug_set_mnemonic(MNEMONIC)  # persisted, not temporary
+        self.assertFalse(self.dev.version_info()['JADE_HAS_PIN'])  # keys in memory only
+        self.assertTrue(self.dev.auth_user(holder=self.holder))  # sets the PIN
+        self.assertEqual(self.state(), 'READY')
+        self.dev.call('logout')
+        self.assertEqual(self.state(), 'LOCKED')
+        self.assertEqual(self.attempts(), 3)
+
+    def state(self):
+        return self.dev.version_info()['JADE_STATE']
+
+    def attempts(self):
+        return self.dev.version_info()['JADE_PIN_ATTEMPTS']
+
+    def holder_request(self):
+        """Start an unlock and return the device's holder_get request."""
+        r = self.dev.call('auth_user', {'network': 'mainnet', 'epoch': 1700000000})
+        self.assertEqual(list(r), ['holder_get'])
+        return r['holder_get']['id']
+
+    def assert_unlocks_with_right_keys(self):
+        self.assertTrue(self.dev.auth_user(holder=self.holder))
+        self.assertEqual(self.state(), 'READY')
+        self.assertEqual(self.dev.get_pubkey('shop.example'), K.owner_pubkey(SEED, 0, 'shop.example'))
+
+    def test_set_pin_stores_exactly_one_secret(self):
+        ids = self.holder.ids()
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(len(ids[0]), 16)
+        self.assertEqual(len(self.holder.get(ids[0])), 32)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.path)).st_mode), 0o700)
+        self.assertTrue(self.dev.version_info()['JADE_HAS_PIN'])
+
+    def test_unlock_after_lock(self):
+        self.assert_unlocks_with_right_keys()
+        self.assertEqual(self.attempts(), 3)
+        self.dev.call('logout')
+        self.assert_unlocks_with_right_keys()  # again
+
+    def test_wrong_secret_refused_and_costs_no_attempt(self):
+        (hid,) = self.holder.ids()
+        with open(self.path, 'w') as f:
+            json.dump({hid.hex(): os.urandom(32).hex()}, f)
+        with self.assertRaises(DeviceError) as cm:
+            self.dev.auth_user(holder=self.holder)
+        self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+        self.assertIn('secret', cm.exception.message)
+        self.assertEqual(self.state(), 'LOCKED')
+        self.assertEqual(self.attempts(), 3)
+        for _ in range(5):  # a hostile computer cannot burn the attempts
+            with self.assertRaises(DeviceError):
+                self.dev.auth_user(holder=self.holder)
+        self.assertEqual(self.attempts(), 3)
+
+    def test_missing_secret_is_a_clear_host_error(self):
+        os.unlink(self.path)
+        with self.assertRaises(HolderFileError) as cm:
+            self.dev.auth_user(holder=self.holder)
+        self.assertIn('seed words', str(cm.exception))
+        with self.assertRaises(HolderFileError):
+            self.dev.auth_user()  # no holder file at all
+        self.assertEqual(self.state(), 'LOCKED')
+        self.assertEqual(self.attempts(), 3)
+        with self.assertRaises(DeviceError) as cm:  # still alive, still locked
+            self.dev.call('authority_get_pubkey', {'context': 'a'})
+        self.assertEqual(cm.exception.code, HW_LOCKED)
+
+    def test_wrong_id_and_malformed_answers_refused(self):
+        (hid,) = self.holder.ids()
+        secret = self.holder.get(hid)
+        for params in ({'id': bytes(16), 'secret': secret},       # wrong id
+                       {'id': hid, 'secret': secret[:31]},        # short secret
+                       {'id': hid, 'secret': secret + b'\0'},     # long secret
+                       {'id': hid},                               # no secret
+                       {'id': hid[:15], 'secret': secret},        # short id
+                       {'id': hid, 'secret': 'x' * 32}):          # text, not bytes
+            with self.subTest(params=params):
+                self.assertEqual(self.holder_request(), hid)
+                with self.assertRaises(DeviceError) as cm:
+                    self.dev.call('authority_holder', params)
+                self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+                self.assertEqual(self.attempts(), 3)
+        # another method where the answer should be
+        self.holder_request()
+        with self.assertRaises(DeviceError) as cm:
+            self.dev.call('get_version_info')
+        self.assertEqual(cm.exception.code, PROTOCOL_ERROR)
+        self.assertEqual(self.attempts(), 3)
+        self.assert_unlocks_with_right_keys()
+
+    def test_wrong_pin_costs_an_attempt(self):
+        self.dev.call('debug_set_pin', {'pin': 54321})
+        self.assertFalse(self.dev.auth_user(holder=self.holder))
+        self.assertEqual(self.state(), 'LOCKED')
+        self.assertEqual(self.attempts(), 2)
+        self.assertFalse(self.dev.auth_user(holder=self.holder))
+        self.assertEqual(self.attempts(), 1)
+        self.dev.call('debug_set_pin', {'pin': DEBUG_PIN})
+        self.assert_unlocks_with_right_keys()
+        self.assertEqual(self.attempts(), 3)  # the right PIN resets the count
+
+    def test_set_pin_needs_the_host_to_confirm(self):
+        # a host that never stores: the device must not record a holder or the PIN
+        self.dev.call('debug_clean_reset')
+        self.dev.debug_set_mnemonic(MNEMONIC)
+        with self.assertRaises(HolderFileError):
+            self.dev.auth_user()
+        self.assertFalse(self.dev.version_info()['JADE_HAS_PIN'])
+        # a host that says it did not store
+        r = self.dev.call('auth_user', {'network': 'mainnet', 'epoch': 1700000000})
+        hid = r['holder_store']['id']
+        for params in ({'id': hid, 'stored': False}, {'id': bytes(16), 'stored': True}, {'id': hid}):
+            with self.assertRaises(DeviceError):
+                self.dev.call('authority_holder', params)
+            self.assertFalse(self.dev.version_info()['JADE_HAS_PIN'])
+            r = self.dev.call('auth_user', {'network': 'mainnet', 'epoch': 1700000000})
+            hid = r['holder_store']['id']
+        # and a secret for an id is fresh each time
+        self.assertEqual(len(r['holder_store']['secret']), 32)
+        self.dev._cancel_holder()  # the device sends no reply to this
+
+    def test_file_has_no_seed_or_pin(self):
+        with open(self.path) as f:
+            text = f.read().lower()
+        self.assertEqual(len(json.loads(text)), 1)
+        for needle in (SEED.hex(), K.owner_seckey(SEED, 0, 'shop.example').hex(), 'abandon', 'about',
+                       str(DEBUG_PIN), '%06d' % DEBUG_PIN):
+            self.assertNotIn(needle, text)
 
 
 if __name__ == '__main__':

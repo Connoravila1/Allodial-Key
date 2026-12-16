@@ -8,17 +8,16 @@ No third-party packages: serial uses termios directly (Linux/macOS); Bluetooth
 uses a kernel L2CAP socket (Linux only, authority/ble.py).
 """
 
-import json
 import os
 import select
 import socket
 import time
-import urllib.request
 from typing import NamedTuple
 
 from . import cbor
 from .secp import ae_host_commit, ae_host_verify, is_xonly_pubkey, parse_compressed
 from . import hashsig, screen
+from .holder_store import HolderFileError
 from .keys import INDEX_MAX, replace_hash
 from .message import MessageError, check, context_valid, message_hash
 
@@ -90,30 +89,13 @@ class _Tcp:
         self.s.close()
 
 
-def _http_relay(params: dict) -> dict:
-    """Make the http call the firmware asks for (used by the PIN server exchange)."""
-    url = next(u for u in params['urls'] if not u.endswith('.onion'))
-    if not url.startswith(('https://', 'http://')):
-        raise DeviceError(0, f'refusing to fetch {url!r} for the device')
-    use_json = params.get('accept') in ('json', 'application/json')
-    data = None
-    if params['method'] == 'POST':
-        data = json.dumps(params['data']).encode() if use_json else params['data']
-    req = urllib.request.Request(url, data=data, method=params['method'],
-                                 headers={'Content-Type': 'application/json'} if use_json else {})
-    with urllib.request.urlopen(req, timeout=30) as f:
-        body = f.read()
-    return {'body': json.loads(body) if use_json else body.decode()}
-
-
 class Device:
-    def __init__(self, transport, on_log=None, http_request_fn=_http_relay, on_noise=None):
+    def __init__(self, transport, on_log=None, on_noise=None):
         self.t = transport
         self.buf = b''
         self.next_id = 0
         self.on_log = on_log
         self.on_noise = on_noise
-        self.http_request_fn = http_request_fn
 
     @classmethod
     def serial(cls, path: str = '/dev/ttyUSB0', **kw):
@@ -193,12 +175,7 @@ class Device:
             if 'error' in reply:
                 e = reply['error']
                 raise DeviceError(e.get('code'), e.get('message'), e.get('data'))
-            result = reply.get('result')
-            if isinstance(result, dict) and 'http_request' in result:
-                hr = result['http_request']
-                response = self.http_request_fn(hr['params'])
-                return self.call(hr['on-reply'], response, timeout)
-            return result
+            return reply.get('result')
 
     # -- device methods -------------------------------------------------
 
@@ -208,8 +185,52 @@ class Device:
     def add_entropy(self, entropy: bytes):
         return self.call('add_entropy', {'entropy': entropy})
 
-    def auth_user(self, network: str = 'mainnet', epoch=None):
-        return self.call('auth_user', {'network': network, 'epoch': int(time.time()) if epoch is None else epoch})
+    def auth_user(self, network: str = 'mainnet', epoch=None, holder=None, timeout: float = 600):
+        """Unlock the device (PIN on the device), or set its PIN the first time.
+
+        'holder' is a HolderFile: the device's second factor, a secret kept
+        here.  When a PIN is set the device sends a new secret, which is saved
+        to the file BEFORE the device is told it is stored; at unlock the device
+        names a holder and is sent its secret back.  The device checks it
+        before it counts a PIN attempt, so nothing this computer sends can use
+        up the user's attempts.  Returns the final result, as the device
+        replies to the last message of the exchange."""
+        result = self.call('auth_user', {'network': network, 'epoch': int(time.time()) if epoch is None else epoch},
+                           timeout)
+        while isinstance(result, dict) and ('holder_store' in result or 'holder_get' in result):
+            if holder is None:
+                self._cancel_holder()
+                raise HolderFileError('the device wants its holder secret but no holder file was given')
+            if 'holder_store' in result:
+                req = result['holder_store']
+                try:
+                    hid, secret = req['id'], req['secret']
+                except (TypeError, KeyError):
+                    hid = secret = None
+                if not (isinstance(hid, bytes) and len(hid) == 16 and isinstance(secret, bytes) and len(secret) == 32):
+                    self._cancel_holder()
+                    raise DeviceError(0, 'bad holder_store request')
+                holder.save(hid, secret)  # on disk before the device is told
+                result = self.call('authority_holder', {'id': hid, 'stored': True}, timeout)
+            else:
+                req = result['holder_get']
+                hid = req.get('id') if isinstance(req, dict) else None
+                if not (isinstance(hid, bytes) and len(hid) == 16):
+                    self._cancel_holder()
+                    raise DeviceError(0, 'bad holder_get request')
+                secret = holder.get(hid)
+                if secret is None:
+                    self._cancel_holder()
+                    raise HolderFileError(
+                        f'no secret for this device\'s holder {hid.hex()} in {holder.path}: this computer cannot '
+                        'unlock it.  Restore the device from its seed words (and set a new PIN).')
+                result = self.call('authority_holder', {'id': hid, 'secret': secret}, timeout)
+        return result
+
+    def _cancel_holder(self):
+        """Tell a device waiting for the holder exchange that we are giving up (it sends no reply)."""
+        self.next_id += 1
+        self.t.write(cbor.encode({'id': str(self.next_id), 'method': 'cancel'}))
 
     def debug_set_mnemonic(self, mnemonic: str, passphrase=None, temporary=False):
         """Debug builds only: load a test seed without PIN setup."""

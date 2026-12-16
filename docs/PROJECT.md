@@ -91,7 +91,7 @@ emulator and QEMU.
 - A command-line tool that walks all of it.
 
 
-## 5. Unlocking the device (decided, not built)
+## 5. Unlocking the device (built for one holder: a computer)
 
 "Unlocking" means the device loads the seed into its memory so it can sign;
 it unlocks nothing outside the device.  The seed is stored locked by two
@@ -103,6 +103,13 @@ something you own.
 - Computer stolen: half a key, no seed.
 - Both stolen: the PIN is the last line; a longer PIN raises it.
 - Computer lost: restore the device from the seed words.
+
+Built: the device makes the secret (32 random bytes) and an id when the PIN is
+set, hands both to the computer, and records the id and a tag of the secret
+only after the computer confirms it saved them; at unlock it names the id and
+gets the secret back, refuses a wrong one before any PIN attempt is counted,
+and derives the key that opens the seed from the PIN and the secret together.
+The phone, and a locked copy per holder, are not built.
 
 The device keeps one locked copy per holder, so a computer and a phone can
 each unlock it.  Adding a holder needs an unlocked device; removing one makes
