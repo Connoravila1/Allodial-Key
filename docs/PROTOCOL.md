@@ -173,3 +173,40 @@ Version 0 runs over HTTP with JSON bodies, hex for bytes, under
 Refusals are `{ok: false, error}` with a short reason.  Other carriers (the
 passkey standard with secp256k1, for instance) can carry the same statements
 later.
+
+
+## 9. In a browser
+
+No browser extension and nothing from a browser vendor: the site sends the
+browser to the holder's own local app, the way sign-in with a provider sends
+it to the provider, except that the provider is your own computer.
+
+1. The site's page links to `http://127.0.0.1:47110/authorize` with the
+   context, a fresh challenge, the action (`signin`, `signup` or `contact`,
+   with its address and sequence) and a return URL.  The site ties that
+   challenge to a short-lived cookie in this browser.
+2. The local app shows, in words, what is asked ("shop.example wants you to
+   sign in") with Approve and Deny.  The link alone never signs.
+3. On Approve the app signs for exactly that request and answers with a form
+   that posts the body to the return URL.  It posts nowhere else: the return
+   URL's host (and port, if any) must equal the context, over https except
+   on the computer itself.  A page on evil.example can only ever obtain
+   signatures for evil.example, so there is nothing to phish.
+4. The site stores the posted body under a single-use token and redirects to
+   its own page, which acts only if the challenge was tied to this browser's
+   cookie.  Someone else's signed answer pushed into your browser therefore
+   cannot sign you in to their account.
+
+The local app must refuse to be driven by other sites: it signs only on a
+POST from its own approval page carrying a single-use nonce that page was
+given, checks the Host header (DNS rebinding) and the Origin and
+Sec-Fetch-Site headers, and forbids framing.  The context is the site's host
+as the browser sees it, and a site serves over https.
+
+
+## 10. What the protocol does not promise
+
+A key is not a person.  Keys are free to make, like Bitcoin addresses, and
+nothing here limits how many anyone holds.  How a site weighs a new account
+(votes, reviews, who may message whom) is its own policy; it should not
+count keys as people.
