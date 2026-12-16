@@ -153,7 +153,7 @@ def describe(request: dict) -> str:
     if a == 'signin':
         return 'sign in'
     if a == 'signup':
-        return 'create an account'
+        return 'register your key (a new account there, or added to the account you are signed in to)'
     return f'set your contact address to {request["address"]}'
 
 

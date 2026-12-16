@@ -187,7 +187,7 @@ class TestStory(WebCase):
         r = self.submit(self.approve(self.approval(self.home_link())))
         self.assertIn('Create an account', r.body)
         page = self.approval(link(r.body))
-        self.assertIn('wants you to create an account', page.body)
+        self.assertIn('wants you to register your key', page.body)
 
     def test_deny(self):
         page = self.approval(self.home_link())
