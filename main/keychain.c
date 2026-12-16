@@ -10,6 +10,7 @@
 #include "utils/network.h"
 
 #include <sodium/crypto_verify_32.h>
+#include <sodium/utils.h>
 #include <string.h>
 #include <wally_bip39.h>
 
@@ -26,6 +27,13 @@ static bool has_encrypted_blob = false;
 static uint8_t keychain_userdata = 0;
 static bool keychain_temporary = false;
 
+// The wallet key, and the check value of the PIN that unlocked it (memory only)
+#define PIN_CHECK_TAG "authority/v0/holder/pincheck"
+static uint8_t wallet_key[KEYCHAIN_WALLET_KEY_LEN];
+static bool has_wallet_key = false;
+static uint8_t pin_check[SHA256_LEN];
+static bool has_pin_check = false;
+
 // If using a passphrase we may need to cache the mnemonic entropy
 // while the passphrase is entered and the wallet master key derived.
 static uint8_t mnemonic_entropy[BIP39_ENTROPY_LEN_256]; // Maximum supported entropy is 24 words
@@ -33,6 +41,8 @@ static size_t mnemonic_entropy_len = 0;
 
 // Cached key flags
 static uint8_t key_flags = 0;
+
+static void clear_keychain(void);
 
 void keychain_set(const keychain_t* src, const uint8_t userdata, const bool temporary)
 {
@@ -44,7 +54,7 @@ void keychain_set(const keychain_t* src, const uint8_t userdata, const bool temp
 
     // Copy-from-self is no-op for keys (but we may override 'userdata' below)
     if (src != keychain_data) {
-        keychain_clear();
+        clear_keychain(); // (the wallet key is kept: it is what loaded this keychain)
         keychain_data = &internal_keychain;
         memcpy(keychain_data, src, sizeof(keychain_t));
     }
@@ -64,6 +74,12 @@ void keychain_set(const keychain_t* src, const uint8_t userdata, const bool temp
 }
 
 void keychain_clear(void)
+{
+    clear_keychain();
+    keychain_clear_wallet_key();
+}
+
+static void clear_keychain(void)
 {
     if (keychain_data) {
         JADE_WALLY_VERIFY(wally_bzero(keychain_data, sizeof(keychain_t)));
@@ -619,6 +635,100 @@ bool keychain_reencrypt(
     return true;
 }
 
+void keychain_make_wallet_key(void)
+{
+    get_random(wallet_key, sizeof(wallet_key));
+    has_wallet_key = true;
+    has_pin_check = false;
+}
+
+const uint8_t* keychain_get_wallet_key(void) { return has_wallet_key ? wallet_key : NULL; }
+
+void keychain_clear_wallet_key(void)
+{
+    JADE_WALLY_VERIFY(wally_bzero(wallet_key, sizeof(wallet_key)));
+    JADE_WALLY_VERIFY(wally_bzero(pin_check, sizeof(pin_check)));
+    has_wallet_key = false;
+    has_pin_check = false;
+}
+
+bool keychain_wrap_wallet_key(const uint8_t* aeskey, const size_t aeslen, uint8_t* wrap, const size_t wrap_len)
+{
+    if (!aeskey || aeslen != AES_KEY_LEN_256 || !has_wallet_key || !wrap
+        || wrap_len != ENCRYPTED_DATA_LEN(KEYCHAIN_WALLET_KEY_LEN)) {
+        return false;
+    }
+    return get_encrypted_blob(aeskey, aeslen, wallet_key, sizeof(wallet_key), wrap, wrap_len);
+}
+
+bool keychain_unwrap_wallet_key(
+    const uint8_t* aeskey, const size_t aeslen, const uint8_t* wrap, const size_t wrap_len)
+{
+    if (!aeskey || aeslen != AES_KEY_LEN_256 || !wrap || wrap_len != ENCRYPTED_DATA_LEN(KEYCHAIN_WALLET_KEY_LEN)) {
+        return false;
+    }
+    if (!keychain_has_pin() || !storage_decrement_counter()) {
+        // No valid keychain data in storage to load
+        return false;
+    }
+
+    // As keychain_load_and_decrypt_blob: the attempt is counted before the check, put back
+    // on success, and the last failure erases the encrypted keys (and the holders).
+    uint8_t key[AES_PADDED_LEN(KEYCHAIN_WALLET_KEY_LEN)];
+    SENSITIVE_PUSH(key, sizeof(key));
+    size_t written = 0;
+    bool ok = false;
+    if (!get_decrypted_payload(aeskey, aeslen, wrap, wrap_len, key, sizeof(key), &written)) {
+        JADE_LOGW("Failed to unwrap wallet key (bad pin)");
+        if (keychain_pin_attempts_remaining() == 0) {
+            JADE_LOGW("Multiple failures to decrypt key data - erasing encrypted keys");
+            keychain_erase_encrypted();
+        }
+    } else if (written != KEYCHAIN_WALLET_KEY_LEN) {
+        JADE_LOGE("Unexpected length of wallet key: %u", written);
+    } else {
+        storage_restore_counter(); // (ignore failure as it can't make things worse)
+        memcpy(wallet_key, key, sizeof(wallet_key));
+        has_wallet_key = true;
+        has_pin_check = false;
+        ok = true;
+    }
+    SENSITIVE_POP(key);
+    return ok;
+}
+
+// pin_check = tagged_hash("authority/v0/holder/pincheck", K || pin)
+static void compute_pin_check(const uint8_t* pin, const size_t pin_len, uint8_t* out)
+{
+    JADE_ASSERT(has_wallet_key);
+    JADE_ASSERT(pin && pin_len > 0 && pin_len <= 16);
+    uint8_t buf[KEYCHAIN_WALLET_KEY_LEN + 16];
+    SENSITIVE_PUSH(buf, sizeof(buf));
+    memcpy(buf, wallet_key, KEYCHAIN_WALLET_KEY_LEN);
+    memcpy(buf + KEYCHAIN_WALLET_KEY_LEN, pin, pin_len);
+    JADE_WALLY_VERIFY(wally_bip340_tagged_hash(buf, KEYCHAIN_WALLET_KEY_LEN + pin_len, PIN_CHECK_TAG, out, SHA256_LEN));
+    SENSITIVE_POP(buf);
+}
+
+void keychain_remember_pin(const uint8_t* pin, const size_t pin_len)
+{
+    compute_pin_check(pin, pin_len, pin_check);
+    has_pin_check = true;
+}
+
+bool keychain_pin_matches(const uint8_t* pin, const size_t pin_len)
+{
+    if (!has_wallet_key || !has_pin_check) {
+        return false;
+    }
+    uint8_t check[SHA256_LEN];
+    SENSITIVE_PUSH(check, sizeof(check));
+    compute_pin_check(pin, pin_len, check);
+    const bool ok = !sodium_memcmp(check, pin_check, sizeof(check));
+    SENSITIVE_POP(check);
+    return ok;
+}
+
 bool keychain_has_pin(void) { return has_encrypted_blob; }
 
 uint8_t keychain_pin_attempts_remaining(void) { return storage_get_counter(); }
@@ -626,7 +736,7 @@ uint8_t keychain_pin_attempts_remaining(void) { return storage_get_counter(); }
 void keychain_erase_encrypted(void)
 {
     storage_erase_encrypted_blob();
-    storage_erase_holder();
+    storage_erase_holders();
     keychain_clear_network_type_restriction();
     has_encrypted_blob = false;
 }

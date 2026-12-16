@@ -338,7 +338,7 @@ class DeviceTests(unittest.TestCase):
 DEBUG_PIN = 12345  # the unattended build's built-in PIN (DEBUG_CI_DEFAULT_PIN)
 
 
-class HolderTests(unittest.TestCase):
+class HolderBase(unittest.TestCase):
     """The device's second unlock factor: a secret kept by this computer.
 
     Needs the unattended CI build (it types the PIN itself) and wipes the
@@ -393,13 +393,16 @@ class HolderTests(unittest.TestCase):
         """Start an unlock and return the device's holder_get request."""
         r = self.dev.call('auth_user', {'network': 'mainnet', 'epoch': 1700000000})
         self.assertEqual(list(r), ['holder_get'])
-        return r['holder_get']['id']
+        (hid,) = r['holder_get']['ids']
+        return hid
 
-    def assert_unlocks_with_right_keys(self):
-        self.assertTrue(self.dev.auth_user(holder=self.holder))
+    def assert_unlocks_with_right_keys(self, holder=None):
+        self.assertTrue(self.dev.auth_user(holder=holder or self.holder))
         self.assertEqual(self.state(), 'READY')
         self.assertEqual(self.dev.get_pubkey('shop.example'), K.owner_pubkey(SEED, 0, 'shop.example'))
 
+
+class HolderTests(HolderBase):
     def test_set_pin_stores_exactly_one_secret(self):
         ids = self.holder.ids()
         self.assertEqual(len(ids), 1)
@@ -504,6 +507,189 @@ class HolderTests(unittest.TestCase):
         for needle in (SEED.hex(), K.owner_seckey(SEED, 0, 'shop.example').hex(), 'abandon', 'about',
                        str(DEBUG_PIN), '%06d' % DEBUG_PIN):
             self.assertNotIn(needle, text)
+
+
+class MultiHolderTests(HolderBase):
+    """Several holders (a computer and a phone, say) for one device: add, remove and list."""
+
+    def setUp(self):
+        super().setUp()
+        self.holder2 = HolderFile(os.path.join(self.tmp.name, 'phone', 'holder-secrets.json'))
+
+    def unlocked_with_add(self, holder=None):
+        """Unlock with the first holder, then add a second one into 'holder' (default self.holder2)."""
+        self.assert_unlocks_with_right_keys()
+        return self.dev.add_holder(holder or self.holder2)
+
+    def wrong_pin_unlock(self, holder):
+        self.dev.call('debug_set_pin', {'pin': 54321})
+        self.assertFalse(self.dev.auth_user(holder=holder))
+
+    def test_two_holders_each_unlock_alone(self):
+        new = self.unlocked_with_add()
+        self.assertEqual(self.holder2.ids(), [new])
+        self.assertEqual(sorted(self.dev.list_holders()), sorted(self.holder.ids() + [new]))
+        for holder in (self.holder2, self.holder, self.holder2):
+            self.dev.call('logout')
+            self.assertEqual(self.attempts(), 3)
+            self.assert_unlocks_with_right_keys(holder)
+        self.assertEqual(len(self.holder.ids()), 1)  # the first file did not gain the new secret
+
+    def test_locked_device_refuses_holder_methods(self):
+        for method, params in (('authority_add_holder', None), ('authority_list_holders', None),
+                               ('authority_remove_holder', {'id': bytes(16)})):
+            with self.assertRaises(DeviceError) as cm:
+                self.dev.call(method, params)
+            self.assertEqual(cm.exception.code, HW_LOCKED)
+
+    def test_list_remove_and_last_holder(self):
+        new = self.unlocked_with_add()
+        (first,) = self.holder.ids()
+        self.dev.remove_holder(new)
+        self.assertEqual(self.dev.list_holders(), [first])
+        with self.assertRaises(DeviceError) as cm:  # unknown now
+            self.dev.remove_holder(new)
+        self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+        with self.assertRaises(DeviceError) as cm:  # the last one stays
+            self.dev.remove_holder(first)
+        self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+        self.assertIn('last', cm.exception.message)
+        self.assertEqual(self.dev.list_holders(), [first])
+        self.dev.call('logout')
+        with self.assertRaises(HolderFileError) as cm:  # the removed holder's file is of no use
+            self.dev.auth_user(holder=self.holder2)
+        self.assertIn('seed words', str(cm.exception))
+        self.assertEqual(self.state(), 'LOCKED')
+        self.assertEqual(self.attempts(), 3)
+        self.assert_unlocks_with_right_keys()
+
+    def test_remove_the_holder_in_use(self):
+        new = self.unlocked_with_add()
+        (first,) = self.holder.ids()
+        self.dev.remove_holder(first)
+        self.assertEqual(self.dev.list_holders(), [new])
+        self.dev.call('logout')
+        with self.assertRaises(HolderFileError):
+            self.dev.auth_user(holder=self.holder)
+        self.assert_unlocks_with_right_keys(self.holder2)
+
+    def test_fifth_holder_refused(self):
+        files = [self.holder2]
+        self.assert_unlocks_with_right_keys()
+        for i in range(2):
+            files.append(HolderFile(os.path.join(self.tmp.name, f'more{i}', 'holder-secrets.json')))
+        for f in files:
+            self.dev.add_holder(f)
+        self.assertEqual(len(self.dev.list_holders()), 4)
+        extra = HolderFile(os.path.join(self.tmp.name, 'fifth', 'holder-secrets.json'))
+        with self.assertRaises(DeviceError) as cm:
+            self.dev.add_holder(extra)
+        self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+        self.assertEqual(extra.ids(), [])
+        self.assertEqual(len(self.dev.list_holders()), 4)
+        for f in [self.holder] + files:  # every one of the four unlocks
+            self.dev.call('logout')
+            self.assert_unlocks_with_right_keys(f)
+
+    def test_wrong_pin_costs_one_shared_attempt(self):
+        self.unlocked_with_add()
+        self.dev.call('logout')
+        self.wrong_pin_unlock(self.holder)
+        self.assertEqual(self.attempts(), 2)
+        self.assertFalse(self.dev.auth_user(holder=self.holder2))  # the other holder, same count
+        self.assertEqual(self.attempts(), 1)
+        self.dev.call('debug_set_pin', {'pin': DEBUG_PIN})
+        self.assert_unlocks_with_right_keys(self.holder2)
+        self.assertEqual(self.attempts(), 3)  # the right PIN restores them
+
+    def test_attempts_run_out_and_wallet_is_erased(self):
+        self.unlocked_with_add()
+        self.dev.call('logout')
+        self.wrong_pin_unlock(self.holder)
+        self.assertFalse(self.dev.auth_user(holder=self.holder2))
+        self.assertTrue(self.dev.version_info()['JADE_HAS_PIN'])
+        self.assertFalse(self.dev.auth_user(holder=self.holder))
+        self.assertFalse(self.dev.version_info()['JADE_HAS_PIN'])  # erased, as Jade does
+
+    def test_bad_secret_or_id_costs_no_attempt(self):
+        new = self.unlocked_with_add()
+        (first,) = self.holder.ids()
+        self.dev.call('logout')
+        self.holder_request_ids = lambda: self.dev.call('auth_user', {'network': 'mainnet', 'epoch': 1700000000})
+        for answer in ({'id': new, 'secret': os.urandom(32)},                          # tampered secret
+                       {'id': new, 'secret': self.holder.get(first)},                  # the other holder's secret
+                       {'id': first, 'secret': self.holder2.get(new)},
+                       {'id': os.urandom(16), 'secret': self.holder.get(first)}):      # unknown id
+            with self.subTest(answer=answer):
+                r = self.holder_request_ids()
+                self.assertEqual(sorted(r['holder_get']['ids']), sorted([first, new]))
+                with self.assertRaises(DeviceError) as cm:
+                    self.dev.call('authority_holder', answer)
+                self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+                self.assertEqual(self.attempts(), 3)
+        self.assert_unlocks_with_right_keys(self.holder2)
+
+    def test_add_with_wrong_pin_refused(self):
+        self.assert_unlocks_with_right_keys()
+        self.dev.call('debug_set_pin', {'pin': 54321})
+        for _ in range(5):  # as often as you like: no attempt is counted and nothing is added
+            with self.assertRaises(DeviceError) as cm:
+                self.dev.add_holder(self.holder2)
+            self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+            self.assertIn('PIN', cm.exception.message)
+        self.assertEqual(self.holder2.ids(), [])
+        self.assertEqual(len(self.dev.list_holders()), 1)
+        self.assertEqual(self.attempts(), 3)
+        self.dev.call('debug_set_pin', {'pin': DEBUG_PIN})
+        self.dev.add_holder(self.holder2)  # the right PIN works, still unlocked
+        self.assertEqual(len(self.dev.list_holders()), 2)
+
+    def test_add_needs_the_host_to_confirm(self):
+        self.assert_unlocks_with_right_keys()
+        for answer in (lambda hid: {'id': hid, 'stored': False}, lambda hid: {'id': bytes(16), 'stored': True},
+                       lambda hid: {'id': hid}):
+            hid = self.dev.call('authority_add_holder')['holder_store']['id']
+            with self.assertRaises(DeviceError):
+                self.dev.call('authority_holder', answer(hid))
+            self.assertEqual(len(self.dev.list_holders()), 1)
+        self.dev.call('authority_add_holder')
+        self.dev._cancel_holder()  # a host that goes away
+        with self.assertRaises(HolderFileError):  # and the library's own refusal path
+            self.dev.add_holder(None)
+        self.assertEqual(len(self.dev.list_holders()), 1)
+        self.assertEqual(self.state(), 'READY')
+
+    def test_change_pin_keeps_only_the_holder_used(self):
+        new = self.unlocked_with_add()
+        (first,) = self.holder.ids()
+        self.dev.call('logout')
+        self.dev.call('debug_set_pin', {'pin': DEBUG_PIN, 'new_pin': 67890})
+        self.assertTrue(self.dev.auth_user(holder=self.holder2))  # unlock with the second, change the PIN
+        self.assertEqual(self.dev.list_holders(), [new])
+        self.dev.call('logout')
+        self.dev.call('debug_set_pin', {'pin': 67890})
+        with self.assertRaises(HolderFileError):
+            self.dev.auth_user(holder=self.holder)  # removed
+        self.assert_unlocks_with_right_keys(self.holder2)  # with the new PIN
+        self.assertEqual(self.attempts(), 3)
+        self.dev.call('logout')
+        self.dev.call('debug_set_pin', {'pin': DEBUG_PIN})
+        self.assertFalse(self.dev.auth_user(holder=self.holder2))  # the old PIN no longer works
+        self.dev.call('debug_set_pin', {'pin': DEBUG_PIN})
+
+    def test_files_have_no_seed_pin_or_key(self):
+        self.unlocked_with_add()
+        for f in (self.holder, self.holder2):
+            with open(f.path) as fh:
+                text = fh.read().lower()
+            data = json.loads(text)
+            self.assertEqual(len(data), 1)
+            for hid, secret in data.items():  # nothing but id: secret
+                self.assertEqual((len(bytes.fromhex(hid)), len(bytes.fromhex(secret))), (16, 32))
+            for needle in (SEED.hex(), K.owner_seckey(SEED, 0, 'shop.example').hex(), 'abandon', 'about',
+                           str(DEBUG_PIN), '%06d' % DEBUG_PIN):
+                self.assertNotIn(needle, text)
+            self.assertEqual(stat.S_IMODE(os.stat(f.path).st_mode), 0o600)
 
 
 if __name__ == '__main__':

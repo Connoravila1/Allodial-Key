@@ -10,6 +10,10 @@ Device commands (each is shown on the device and needs your accept; the pages
 are printed here too, for a device whose screen you cannot read):
   info                                  firmware version and state
   unlock [--network mainnet]            PIN unlock, with this computer's holder secret (holder-secrets.json in --home)
+  holders                               the ids of the holders that can unlock the device (unlocked)
+  add-holder [--holder-home DIR]        add a holder: its secret is kept in DIR (default --home); another DIR, or
+                                        another computer, makes a second holder.  Confirm and enter the PIN on the device
+  remove-holder ID_HEX                  remove a holder (confirm on the device); the last one cannot be removed
   test-seed                             DEBUG BUILDS ONLY: load the public test mnemonic
   watchonly                             fetch and keep the wallet's watch-only key
   everyday GENERATION                   fetch and keep the wallet's everyday branch for GENERATION
@@ -194,6 +198,10 @@ def main(argv=None):
     sub = p.add_subparsers(dest='cmd', required=True)
     sub.add_parser('info')
     sub.add_parser('unlock').add_argument('--network', default='mainnet')
+    sub.add_parser('holders')
+    sub.add_parser('add-holder').add_argument('--holder-home', metavar='DIR',
+                                              help='where the new holder\'s secret is kept (default --home)')
+    sub.add_parser('remove-holder').add_argument('id_hex')
     sub.add_parser('test-seed')
     sub.add_parser('watchonly')
     sub.add_parser('everyday').add_argument('generation', type=int)
@@ -287,6 +295,26 @@ def main(argv=None):
                 print('Enter your PIN on the device...')
                 holders = HolderFile(home._file('holder-secrets.json'))
                 print('unlocked' if dev.auth_user(a.network, holder=holders) else 'not unlocked')
+            elif a.cmd == 'holders':
+                held = set(HolderFile(home._file('holder-secrets.json')).ids())
+                for hid in dev.list_holders():
+                    print(hid.hex() + ('  (held in --home)' if hid in held else ''))
+            elif a.cmd == 'add-holder':
+                where = os.path.join(a.holder_home, 'holder-secrets.json') if a.holder_home \
+                    else home._file('holder-secrets.json')
+                print('Confirm and enter your PIN on the device...')
+                hid = dev.add_holder(HolderFile(where))
+                print(f'added holder {hid.hex()}, its secret is kept in {where}')
+            elif a.cmd == 'remove-holder':
+                try:
+                    hid = bytes.fromhex(a.id_hex)
+                except ValueError:
+                    hid = b''
+                if len(hid) != 16:
+                    raise SystemExit('a holder id is 32 hex characters (see: holders)')
+                print('Confirm on the device...')
+                dev.remove_holder(hid)
+                print(f'removed holder {hid.hex()}')
             elif a.cmd == 'test-seed':
                 print('The device shows "Warning: debug wallet": press Continue...')
                 dev.debug_set_mnemonic(TEST_MNEMONIC)

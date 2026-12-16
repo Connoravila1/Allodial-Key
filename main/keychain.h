@@ -75,4 +75,22 @@ WARN_UNUSED_RESULT bool keychain_load(const uint8_t* aeskey, size_t aeslen);
 WARN_UNUSED_RESULT bool keychain_reencrypt(
     const uint8_t* curr_aeskey, size_t curr_aeslen, const uint8_t* new_aeskey, size_t new_aeslen);
 
+// The wallet key K: a random 32-byte key the keychain is stored under (see holder.c).
+// Each holder keeps K wrapped (AES and hmac, as the keychain blob) under its own key.
+// K is held in memory only, from unlock (or PIN set) until the keychain is cleared.
+#define KEYCHAIN_WALLET_KEY_LEN 32
+void keychain_make_wallet_key(void);
+const uint8_t* keychain_get_wallet_key(void); // NULL if none
+void keychain_clear_wallet_key(void);
+WARN_UNUSED_RESULT bool keychain_wrap_wallet_key(const uint8_t* aeskey, size_t aeslen, uint8_t* wrap, size_t wrap_len);
+// Counts a PIN attempt exactly as keychain_load does: a bad hmac costs one of the
+// shared attempts and erases everything at the last; success restores the count and sets K.
+WARN_UNUSED_RESULT bool keychain_unwrap_wallet_key(
+    const uint8_t* aeskey, size_t aeslen, const uint8_t* wrap, size_t wrap_len);
+
+// Memory-only check value of the PIN entered at unlock, to recognise the PIN later
+// without any attempt being counted.  Needs K.
+void keychain_remember_pin(const uint8_t* pin, size_t pin_len);
+bool keychain_pin_matches(const uint8_t* pin, size_t pin_len);
+
 #endif /* KEYCHAIN_H_ */

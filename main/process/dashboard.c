@@ -97,6 +97,9 @@ void authority_sign_process(void* process_ptr);
 void authority_get_watchonly_process(void* process_ptr);
 void authority_get_everyday_process(void* process_ptr);
 void authority_replace_process(void* process_ptr);
+void authority_add_holder_process(void* process_ptr);
+void authority_remove_holder_process(void* process_ptr);
+void authority_list_holders_process(void* process_ptr);
 
 // Home screen
 gui_activity_t* make_home_screen_activity(const char* device_name, const char* firmware_version,
@@ -368,6 +371,12 @@ static void dispatch_message(jade_process_t* process)
             task_function = authority_get_everyday_process;
         } else if (IS_METHOD("authority_replace")) {
             task_function = authority_replace_process;
+        } else if (IS_METHOD("authority_add_holder")) {
+            task_function = authority_add_holder_process;
+        } else if (IS_METHOD("authority_remove_holder")) {
+            task_function = authority_remove_holder_process;
+        } else if (IS_METHOD("authority_list_holders")) {
+            task_function = authority_list_holders_process;
         } else if (IS_METHOD("authority_holder") || IS_METHOD("authority_signature")) {
             // Methods we only expect as part of a multi-message protocol
             jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR, "Unexpected method");

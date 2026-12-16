@@ -21,7 +21,7 @@ static const char* BLOB_FIELD = "blob";
 static const char* KEY_FLAGS_FIELD = "keyflags";
 static const char* WALLET_ERASE_PIN = "walleterasepin";
 
-static const char* HOLDER_FIELD = "holder";
+static const char* HOLDER_FIELD = "holders";
 
 static const char* NETWORK_TYPE_FIELD = "networktype";
 static const char* IDLE_TIMEOUT_FIELD = "idletimeout";
@@ -564,20 +564,22 @@ bool storage_get_wallet_erase_pin(uint8_t* pin, const size_t pin_len)
 
 bool storage_erase_wallet_erase_pin(void) { return erase_key(DEFAULT_NAMESPACE, WALLET_ERASE_PIN); }
 
-// The holder id and tag, as one blob: id || tag
-bool storage_set_holder(const uint8_t* id_and_tag, const size_t len)
+// The holder records, as one blob: whole records, one after another
+bool storage_set_holders(const uint8_t* records, const size_t len)
 {
-    JADE_ASSERT(id_and_tag);
-    JADE_ASSERT(len == HOLDER_RECORD_LEN);
-    return store_blob(DEFAULT_NAMESPACE, HOLDER_FIELD, id_and_tag, len);
+    JADE_ASSERT(records);
+    JADE_ASSERT(len > 0 && len <= HOLDERS_MAX * HOLDER_RECORD_LEN && len % HOLDER_RECORD_LEN == 0);
+    return store_blob(DEFAULT_NAMESPACE, HOLDER_FIELD, records, len);
 }
 
-bool storage_get_holder(uint8_t* id_and_tag, const size_t len)
+bool storage_get_holders(uint8_t* records, const size_t records_len, size_t* written)
 {
-    JADE_ASSERT(id_and_tag);
-    JADE_ASSERT(len == HOLDER_RECORD_LEN);
-    return read_blob_fixed(DEFAULT_NAMESPACE, HOLDER_FIELD, id_and_tag, len);
+    JADE_ASSERT(records);
+    JADE_ASSERT(records_len == HOLDERS_MAX * HOLDER_RECORD_LEN);
+    JADE_INIT_OUT_SIZE(written);
+    return read_blob(DEFAULT_NAMESPACE, HOLDER_FIELD, records, records_len, written) && *written > 0
+        && *written % HOLDER_RECORD_LEN == 0;
 }
 
-bool storage_erase_holder(void) { return erase_key(DEFAULT_NAMESPACE, HOLDER_FIELD); }
+bool storage_erase_holders(void) { return erase_key(DEFAULT_NAMESPACE, HOLDER_FIELD); }
 #endif // AMALGAMATED_BUILD

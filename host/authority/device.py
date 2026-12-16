@@ -191,12 +191,17 @@ class Device:
         'holder' is a HolderFile: the device's second factor, a secret kept
         here.  When a PIN is set the device sends a new secret, which is saved
         to the file BEFORE the device is told it is stored; at unlock the device
-        names a holder and is sent its secret back.  The device checks it
+        offers its holders' ids and is sent the secret of one this computer
+        holds.  The device checks it
         before it counts a PIN attempt, so nothing this computer sends can use
         up the user's attempts.  Returns the final result, as the device
         replies to the last message of the exchange."""
         result = self.call('auth_user', {'network': network, 'epoch': int(time.time()) if epoch is None else epoch},
                            timeout)
+        return self._holder_exchange(result, holder, timeout)
+
+    def _holder_exchange(self, result, holder, timeout):
+        """Answer the device's holder requests until it gives a final result."""
         while isinstance(result, dict) and ('holder_store' in result or 'holder_get' in result):
             if holder is None:
                 self._cancel_holder()
@@ -214,18 +219,40 @@ class Device:
                 result = self.call('authority_holder', {'id': hid, 'stored': True}, timeout)
             else:
                 req = result['holder_get']
-                hid = req.get('id') if isinstance(req, dict) else None
-                if not (isinstance(hid, bytes) and len(hid) == 16):
+                ids = req.get('ids') if isinstance(req, dict) else None
+                if not (isinstance(ids, list) and ids and all(isinstance(i, bytes) and len(i) == 16 for i in ids)):
                     self._cancel_holder()
                     raise DeviceError(0, 'bad holder_get request')
-                secret = holder.get(hid)
-                if secret is None:
+                for hid in ids:  # the first holder we hold a secret for
+                    secret = holder.get(hid)
+                    if secret is not None:
+                        break
+                else:
                     self._cancel_holder()
                     raise HolderFileError(
-                        f'no secret for this device\'s holder {hid.hex()} in {holder.path}: this computer cannot '
-                        'unlock it.  Restore the device from its seed words (and set a new PIN).')
+                        f'no secret in {holder.path} for any of this device\'s holders '
+                        f'({", ".join(i.hex() for i in ids)}): this computer cannot unlock it.  Use another holder, '
+                        'or restore the device from its seed words (and set a new PIN).')
                 result = self.call('authority_holder', {'id': hid, 'secret': secret}, timeout)
         return result
+
+    def add_holder(self, holder, timeout: float = 600):
+        """Add a holder (this computer, or a second one): the device asks you to confirm and to enter
+        the PIN on it, then sends a new secret, which is saved to 'holder' (a HolderFile) BEFORE the
+        device is told it is stored.  The device must be unlocked.  Returns the new holder's id."""
+        before = set(holder.ids()) if holder is not None else set()
+        if not self._holder_exchange(self.call('authority_add_holder', None, timeout), holder, timeout):
+            raise DeviceError(0, 'the device did not add a holder')
+        (new,) = set(holder.ids()) - before
+        return new
+
+    def remove_holder(self, holder_id: bytes, timeout: float = 600):
+        """Remove a holder by id (the device asks you to confirm); the last one cannot be removed."""
+        return self.call('authority_remove_holder', {'id': holder_id}, timeout)
+
+    def list_holders(self):
+        """The ids of the holders that can unlock the device."""
+        return self.call('authority_list_holders', timeout=10)['ids']
 
     def _cancel_holder(self):
         """Tell a device waiting for the holder exchange that we are giving up (it sends no reply)."""
