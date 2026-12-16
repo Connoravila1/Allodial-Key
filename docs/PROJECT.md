@@ -118,10 +118,10 @@ two holders at once is possible later.  Nothing here changes the key tree or
 anything a recognizer sees.
 
 
-## 6. The protocol (next)
+## 6. The protocol (built: [PROTOCOL.md](PROTOCOL.md))
 
-What a recognizer does, written down as a short spec, independent of any
-transport:
+What a recognizer does, independent of any transport; a reference
+recognizer and holders are in `host/`:
 
 - **Sign-up:** a challenge; the device's two owner signatures; the
   recognizer stores the owner key pair and the everyday key.  That is the
@@ -150,7 +150,31 @@ SHA-1).  Restorable from the words, no curve involved.  A seed-derived
 password is 256 random bits and sites keep only its hash, so a leaked
 database cannot be reversed; an authenticator secret leaks usable, but alone
 it does not get in.  Phishing remains; the device shows the site's name
-before releasing anything.  A side door, not the project.
+before releasing anything.  A possible separate tool later, not part of
+the project's claim.  Not done: addresses derived from the seed at a mail
+domain; that would make email the recovery root again.
+
+
+## 7a. Why a site would add it
+
+Not fewer bots: keys are free, like Bitcoin addresses, and a bot can hold a
+seed in software.  The reasons are costs sites carry today:
+
+- **Nothing worth stealing.**  The recognizer stores public data only.  A
+  breach leaks nothing anyone can sign in with: no password hashes to crack,
+  no credentials to report.
+- **No account takeover.**  Much of the abuse sites fight is not fake
+  accounts but real ones taken over with leaked or reused passwords.  There
+  is no password to leak, reuse or phish, and the holder checks the site's
+  name before it signs, so a lookalike site gets nothing.
+- **No takeover through recovery.**  Today whoever gets into the email
+  account or the phone number can reset the account.  Here recovery is the
+  owner key.
+- **Less support:** no forgotten passwords, reset mails or locked-out users.
+- **Nobody in the middle.**  No identity provider sees the site's users or
+  can cut them off.
+- **Less personal data held:** email is optional.
+- **Owner actions are already post-quantum** (hash-based).
 
 
 ## 8. Open
@@ -167,6 +191,17 @@ before releasing anything.  A side door, not the project.
 - **Encryption.**  Data locked to your keys is the closest thing to "the
   keys are the wallet" without any record at all.  Outside the foundation
   for now.
+- **Fake accounts.**  How a site weighs accounts is its own policy; the
+  protocol does not promise one key per person and sites should not count
+  keys as people.  Research (15 Dec): email checks cost bots under a cent
+  per account (Thomas et al., USENIX Security 2013), personhood tests get
+  rented (Idena), social-graph defenses failed on real networks (Alvisi et
+  al., IEEE S&P 2013).  No global "real or not" answer exists without an
+  authority or a shared clock; trust measured from one viewer's standpoint
+  can resist fakes (Cheng and Friedman 2005) if the links fakes need cost
+  them something real.  What such a link could be, without people vouching
+  for each other, is unsolved.
+- **Handing over an account,** and **signing in from a borrowed computer.**
 - **Phone.**  A holder for unlocking and a Bluetooth companion; desktop
   first.
 
