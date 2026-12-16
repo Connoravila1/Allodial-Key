@@ -37,6 +37,13 @@
 #define BLE_CONNECTION_TIMEOUT_MS 5000
 
 // 6E400001-B5A3-F393-E0A9-E50E24DCCA9E
+
+// Connection interval asked of the central, in 1.25 ms units: 7.5 to 15 ms (NimBLE's
+// initial default is 30 to 50 ms).  Every indication waits for its confirmation, so the
+// interval sets the transfer rate of large replies such as the 9.5 KB hash signature.
+#define AUTH_BLE_CONN_ITVL_MIN 6
+#define AUTH_BLE_CONN_ITVL_MAX 12
+
 static const ble_uuid128_t service_uuid
     = BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e);
 
@@ -583,8 +590,8 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
             rc = ble_gap_conn_find(event->connect.conn_handle, &desc);
             JADE_ASSERT(rc == 0);
             struct ble_gap_upd_params params = { 0 };
-            params.itvl_min = BLE_GAP_INITIAL_CONN_ITVL_MIN;
-            params.itvl_max = BLE_GAP_INITIAL_CONN_ITVL_MAX;
+            params.itvl_min = AUTH_BLE_CONN_ITVL_MIN;
+            params.itvl_max = AUTH_BLE_CONN_ITVL_MAX;
             params.latency = desc.conn_latency;
             params.supervision_timeout = BLE_CONNECTION_TIMEOUT_MS / 10;
             params.min_ce_len = BLE_GAP_INITIAL_CONN_MIN_CE_LEN;
@@ -631,8 +638,8 @@ static int ble_gap_event(struct ble_gap_event* event, void* arg)
             event->conn_update_req.peer_params->latency, event->conn_update_req.peer_params->supervision_timeout);
 
         // Set our preferred parameters
-        event->conn_update_req.self_params->itvl_min = BLE_GAP_INITIAL_CONN_ITVL_MIN;
-        event->conn_update_req.self_params->itvl_max = BLE_GAP_INITIAL_CONN_ITVL_MAX;
+        event->conn_update_req.self_params->itvl_min = AUTH_BLE_CONN_ITVL_MIN;
+        event->conn_update_req.self_params->itvl_max = AUTH_BLE_CONN_ITVL_MAX;
         event->conn_update_req.self_params->supervision_timeout = BLE_CONNECTION_TIMEOUT_MS / 10;
         event->conn_update_req.self_params->min_ce_len = BLE_GAP_INITIAL_CONN_MIN_CE_LEN;
         event->conn_update_req.self_params->max_ce_len = BLE_GAP_INITIAL_CONN_MAX_CE_LEN;
