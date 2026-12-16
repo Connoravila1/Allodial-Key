@@ -226,6 +226,9 @@ def sign(key: Key, msg: bytes, r: bytes) -> bytes:
 
 
 def verify(pk: bytes, msg: bytes, sig: bytes) -> bool:
+    if not all(isinstance(v, (bytes, bytearray)) for v in (pk, msg, sig)):
+        return False
+    pk, msg, sig = bytes(pk), bytes(msg), bytes(sig)
     if len(pk) != PK_LEN or len(sig) != SIG_LEN:
         return False
     pk_seed, root = pk[:N], pk[N:]

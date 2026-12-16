@@ -32,6 +32,10 @@ def message_valid(message: str) -> bool:
             and message[0] != ' ' and message[-1] != ' ' and '  ' not in message)
 
 
+def _bytes(*values) -> bool:
+    return all(isinstance(v, (bytes, bytearray)) for v in values)
+
+
 def check(context: str, message: str):
     if not context_valid(context):
         raise MessageError('invalid context')
@@ -47,6 +51,8 @@ def message_hash(context: str, message: str) -> bytes:
 
 def verify(pubkey: bytes, context: str, message: str, sig: bytes) -> bool:
     """True if sig is the key's signature on this message for this context."""
+    if not _bytes(pubkey, sig):
+        return False
     try:
         h = message_hash(context, message)
     except MessageError:
@@ -58,11 +64,13 @@ def verify_replace(owner_pubkey: bytes, context: str, generation: int, everyday_
     """True if the owner key says: the everyday key for this context is now
     everyday_pubkey, from generation g."""
     from .keys import replace_hash
+    if not _bytes(owner_pubkey, everyday_pubkey, sig) or not context_valid(context):
+        return False
     try:
         h = replace_hash(context, generation, everyday_pubkey)
     except ValueError:
         return False
-    return context_valid(context) and schnorr_verify(h, owner_pubkey, sig)
+    return schnorr_verify(h, owner_pubkey, sig)
 
 
 def verify_owner(pubkey: bytes, hash_pubkey: bytes, msg_hash: bytes, sig: bytes, hash_sig: bytes) -> bool:
@@ -71,6 +79,8 @@ def verify_owner(pubkey: bytes, hash_pubkey: bytes, msg_hash: bytes, sig: bytes,
     action can't be forged even if secp256k1 falls before the recognizer
     stops trusting it."""
     from . import hashsig
+    if not _bytes(pubkey, hash_pubkey, msg_hash, sig, hash_sig):
+        return False
     return schnorr_verify(msg_hash, pubkey, sig) and hashsig.verify(hash_pubkey, msg_hash, hash_sig)
 
 
@@ -86,8 +96,10 @@ def verify_owner_message(pubkey: bytes, hash_pubkey: bytes, context: str, messag
 def verify_owner_replace(pubkey: bytes, hash_pubkey: bytes, context: str, generation: int, everyday_pubkey: bytes,
                          sig: bytes, hash_sig: bytes) -> bool:
     from .keys import replace_hash
+    if not _bytes(everyday_pubkey) or not context_valid(context):
+        return False
     try:
         h = replace_hash(context, generation, everyday_pubkey)
     except ValueError:
         return False
-    return context_valid(context) and verify_owner(pubkey, hash_pubkey, h, sig, hash_sig)
+    return verify_owner(pubkey, hash_pubkey, h, sig, hash_sig)

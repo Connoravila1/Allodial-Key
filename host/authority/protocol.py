@@ -35,6 +35,13 @@ def hex_field(value, length: int, what: str = 'value') -> bytes:
     return bytes.fromhex(value)
 
 
+def bytes_field(value, length: int, what: str = 'value') -> bytes:
+    """Raw bytes of exactly `length`: the typed counterpart of hex_field for builders."""
+    if not isinstance(value, (bytes, bytearray)) or len(value) != length:
+        raise ProtocolError(f'bad {what}')
+    return bytes(value)
+
+
 def int_field(value, lo: int, hi: int, what: str = 'number') -> int:
     if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
         raise ProtocolError(f'bad {what}')
@@ -60,15 +67,15 @@ def signup_statement(everyday_pk: bytes, hash_owner_pk: bytes, generation: int, 
     signature binds it: otherwise whoever relays a sign-up could keep the
     curve signature and attach a hash key and signature of their own."""
     int_field(generation, 0, INDEX_MAX, 'generation')
-    hex_field(everyday_pk.hex(), 32, 'everyday key')
-    hex_field(hash_owner_pk.hex(), 32, 'hash owner key')
-    hex_field(challenge.hex(), CHALLENGE_LEN, 'challenge')
+    everyday_pk = bytes_field(everyday_pk, 32, 'everyday key')
+    hash_owner_pk = bytes_field(hash_owner_pk, 32, 'hash owner key')
+    challenge = bytes_field(challenge, CHALLENGE_LEN, 'challenge')
     return _checked(f'sign up everyday {everyday_pk.hex()} hash {hash_owner_pk.hex()} generation {generation} '
                     f'challenge {challenge.hex()}')
 
 
 def signin_statement(challenge: bytes) -> str:
-    hex_field(challenge.hex(), CHALLENGE_LEN, 'challenge')
+    challenge = bytes_field(challenge, CHALLENGE_LEN, 'challenge')
     return _checked(f'sign in challenge {challenge.hex()}')
 
 
@@ -84,7 +91,7 @@ def chain_statement(generation: int, series: int, anchor: bytes, length: int) ->
     int_field(generation, 0, INDEX_MAX, 'generation')
     int_field(series, 0, 2**63 - 1, 'series')
     int_field(length, 1, CHAIN_LENGTH_MAX, 'length')
-    hex_field(anchor.hex(), 32, 'anchor')
+    anchor = bytes_field(anchor, 32, 'anchor')
     return _checked(f'chain generation {generation} series {series} anchor {anchor.hex()} length {length}')
 
 
@@ -92,18 +99,20 @@ def chain_statement(generation: int, series: int, anchor: bytes, length: int) ->
 
 def chain_seed(everyday_seckey: bytes, series: int) -> bytes:
     """x_0, from the everyday private key for the context."""
-    return tagged_hash(CHAIN_SEED_TAG, everyday_seckey + int_field(series, 0, 2**32 - 1, 'series').to_bytes(4, 'big'))
+    return tagged_hash(CHAIN_SEED_TAG, bytes_field(everyday_seckey, 32, 'everyday key')
+                       + int_field(series, 0, 2**32 - 1, 'series').to_bytes(4, 'big'))
 
 
 def chain_step(i: int, previous: bytes) -> bytes:
     """x_i from x_(i-1)."""
-    return tagged_hash(CHAIN_TAG, i.to_bytes(4, 'big') + previous)
+    return tagged_hash(CHAIN_TAG, int_field(i, 0, 2**32 - 1, 'position').to_bytes(4, 'big')
+                       + bytes_field(previous, 32, 'chain value'))
 
 
 def chain_value(x0: bytes, i: int) -> bytes:
     """x_i."""
-    x = x0
-    for j in range(1, i + 1):
+    x = bytes_field(x0, 32, 'chain seed')
+    for j in range(1, int_field(i, 0, CHAIN_LENGTH_MAX, 'position') + 1):
         x = chain_step(j, x)
     return x
 
@@ -116,4 +125,7 @@ def chain_anchor(x0: bytes, length: int) -> bytes:
 def chain_accepts(current: bytes, position: int, value: bytes) -> bool:
     """True if value is x_(position-1) for the chain whose current value, at
     position, is `current`."""
-    return position >= 1 and chain_step(position, value) == current
+    ok = (isinstance(position, int) and not isinstance(position, bool) and 1 <= position <= 2**32 - 1
+          and isinstance(current, (bytes, bytearray)) and len(current) == 32
+          and isinstance(value, (bytes, bytearray)) and len(value) == 32)
+    return ok and chain_step(position, value) == current
