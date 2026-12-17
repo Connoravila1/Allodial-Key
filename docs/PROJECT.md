@@ -1,8 +1,7 @@
-# The project
+# Allodial Key: the project
 
 What this is, why it matters, what is decided, and what comes next.  The key
-tree and the signatures as built are in [DESIGN.md](DESIGN.md).  The project
-has no name yet.
+tree and the signatures as built are in [DESIGN.md](DESIGN.md).
 
 
 ## 1. The idea
@@ -192,7 +191,6 @@ seed in software.  The reasons are costs sites carry today:
 
 ## 8. Open
 
-- **The name.**  Not yet.
 - **The everyday tier's hash-based form** (section 6): before it is needed,
   not after.  Prompted by December 2026's unconfirmed reports of classical
   weaknesses in 256-bit elliptic curves.

@@ -1,4 +1,4 @@
-"""Command line for the authority signer: the computer's side of the key tree.
+"""Command line for Allodial Key: the computer's side of the key tree.
 
   python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121 | ble:AA:BB:CC:DD:EE:FF[/random]] [--home DIR] <command> ...
 
