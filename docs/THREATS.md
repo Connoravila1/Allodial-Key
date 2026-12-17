@@ -136,5 +136,7 @@ Each line: what the attacker gets, and whether the signer's bar holds.
 
 - Found: a session made with the everyday key alone could add an owner key
   of its own to the account and remove yours, and a removed key's sessions
-  lived on.  Being fixed on the local branch: adding or removing a key needs
-  the account password, and removing a key ends its sessions.  Not deployed.
+  lived on.  Fixed on the local branch (5616136): adding a key needs a
+  password session and the password again; removing one needs the password,
+  or a session made with that same key; removing a key ends its sessions,
+  and a key session ends when its key is gone or replaced.  Not deployed.
