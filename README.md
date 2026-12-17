@@ -1,94 +1,106 @@
 # Allodial Key
 
-Forked from Jade, Allodial Key takes the model Bitcoin settled on for holding
-a secret and points it at your online accounts.  You generate a seed yourself
-and back it up as words.  A signing device assumes everything around it is
-compromised, and shows you in words what it is about to sign.  One seed stands
-behind any number of keys, each with its own level of privilege.  In Bitcoin
-that model guards coins.  Here it guards what your email guards today: who you
-are to every site, and who gets back in when something goes wrong.
+Forked from Jade, Allodial Key brings Bitcoin's way of holding a secret to
+online accounts.
 
-Allodial land is land held outright, owing nothing to any lord above it.
-Today almost every account you have sits under your email provider: whoever
-controls the mailbox can reset everything behind it.  An allodial key has
-nothing above it.  The seed words are the only recovery, and you are the only
-one who holds them.
+The model is simple. A seed is generated on the device and backed up as
+words. The device assumes everything around it is compromised, and it shows in
+words exactly what it is about to sign. One seed stands behind any number of
+keys, each with its own level of privilege.
 
-* Not affiliated with Blockstream.  Do not build or flash this firmware onto
-  official Jade units.
+Bitcoin uses that model to guard coins. Allodial Key uses it to guard identity
+and recovery, the two jobs email does for almost every account today.
+
+
+## The name
+
+Allodial land is held outright, with no lord above it.
+
+Most accounts today sit under an email provider, and whoever controls the
+mailbox can reset everything behind it. An allodial key has nothing above it.
+The seed words are the only way back in.
+
+Not affiliated with Blockstream. Don't flash this onto official Jade units.
 
 
 ## Why another key
 
-The pieces exist.  Nobody has put them together:
+The pieces all exist. Nobody has put them together yet.
 
-- **YubiKey and other security keys.**  Strong hardware, but closed firmware
-  that can never be updated: the EUCLEAK flaw found in 2024 was fixed only in
-  keys made after it.  Lose the key and you fall back on the site's recovery,
-  which is usually your email.
-- **Passkeys.**  Easy to use, but synced passkeys live inside an Apple, Google
-  or password-manager account, and getting them back means getting that
-  account back.
-- **Trezor's FIDO2 support.**  Open source and restorable from the seed, but
-  it is still FIDO: the device for every sign-in, and the site's email
-  recovery left in place underneath.
-- **SQRL.**  The closest design: a seed-derived identity for each site, with
-  a rescue code.  Software only, with no hardware signer, and few sites ever
-  took it up.
-- **LNURL-auth, BitID, Nostr, SeedKey.**  Keys from the Bitcoin world that
-  sign you in.  LNURL-auth lives mostly in hot wallets.  BitID has no way to
-  replace a leaked key, and Nostr has no settled one.  SeedKey is a browser
-  extension, software only.
+**YubiKey** has strong hardware, but the firmware is closed and can never be
+updated. The EUCLEAK flaw found in 2024 was only fixed in keys made after it.
+Lose the key and it's back to the site's email recovery.
 
-Allodial Key puts them together: the root held the way a Bitcoin hardware
-wallet holds it, open source from the firmware to the host tools, and
-everyday sign-ins that don't need the device at all.
+**Passkeys** are easy, but synced ones live inside an Apple, Google or
+password manager account. Getting them back means getting that account back.
+
+**Trezor's FIDO2 support** is open source and restorable from the seed. It's
+still FIDO though. The device is needed for every sign-in, and the site's
+email recovery stays in place underneath.
+
+**SQRL** is the closest design, with a seed-derived identity per site and a
+rescue code. It's software only, and few sites ever picked it up.
+
+**LNURL-auth, BitID, Nostr and SeedKey** come from the Bitcoin world.
+LNURL-auth lives mostly in hot wallets. BitID can't replace a leaked key, and
+Nostr hasn't settled how to. SeedKey is a browser extension, software only.
+
+Allodial Key combines them. The root is held the way a Bitcoin hardware wallet
+holds it, the whole stack is open source, and everyday sign-ins don't need the
+device at all.
 
 
 ## How it works
 
-- **Owner keys never leave the device.**  Signing up, changing your contact
-  address, replacing a key: each is an owner action.  The device writes the
-  statement from its own keys, shows it in words, and signs it twice.  The
-  first signature is BIP340 Schnorr with anti-exfil, so the device cannot leak
-  the seed through its signatures.  The second is hash-based, on SHA-256
-  alone, so owner actions do not rest on the elliptic curve.
-- **Everyday keys live on your computer.**  The computer signs you in without
-  the device.  If the computer is compromised, a thief can sign in until you
-  replace its keys, which takes one owner action, but cannot take over the
-  account.
-- **Every site sees a different key.**  Sites cannot link you to each other,
-  and the seed words restore every one of them.
-- **Sites store public keys only.**  A breached site leaks nothing anyone can
-  sign in with.
-- **No PIN server.**  The device's PIN works together with a secret held by
-  your own computer, not a company's server.
-- **USB, Bluetooth, or QR codes.**  The air-gap mode uses Jade's QR code
+There are two kinds of keys.
+
+**Owner keys** never leave the device. They handle the big actions, like
+signing up, changing a contact address or replacing a key. For each one the
+device writes the statement itself, shows it in words, and signs it twice.
+
+One signature is BIP340 Schnorr with anti-exfil, so the device can't leak the
+seed through it. The other is hash-based, built on SHA-256 alone, so owner
+actions don't depend on the elliptic curve holding up.
+
+**Everyday keys** live on the computer and handle sign-ins without the device.
+If the computer gets compromised, an attacker can sign in until the keys are
+replaced. Replacing them takes one owner action, and the account itself stays
+out of reach.
+
+A few other things worth knowing.
+
+- Every site sees a different key, so sites can't link accounts to each other.
+  The seed words restore all of them.
+- Sites store public keys only. A breach leaks nothing anyone could sign in
+  with.
+- There's no PIN server. The device's PIN works together with a secret held
+  on the computer.
+- It talks over USB, Bluetooth, or QR codes for an air gap, using Jade's QR
   reader.
-- **Only primitives Bitcoin uses.**  secp256k1, BIP32, BIP39, BIP340,
-  SHA-256, HMAC-SHA512.
+- It only uses primitives Bitcoin uses, namely secp256k1, BIP32, BIP39,
+  BIP340, SHA-256 and HMAC-SHA512.
 
 
 ## Status
 
-Early.  It runs on a LilyGO T-Display, a cheap ESP32 test board without flash
-encryption or secure boot, and on Jade's desktop emulator.  It has not been
-audited, and no site supports it yet.  Don't use it to hold anything that
+Early. It runs on a LilyGO T-Display, a cheap ESP32 test board with no flash
+encryption or secure boot, and on Jade's desktop emulator. It hasn't been
+audited and no site supports it yet. It isn't meant to hold anything that
 matters.
 
 
-## Read more
+## More
 
-- [docs/PROJECT.md](docs/PROJECT.md): the idea, and what is decided
-- [docs/DESIGN.md](docs/DESIGN.md): the key tree and the signatures
-- [docs/PROTOCOL.md](docs/PROTOCOL.md): what a site does
-- [docs/THREATS.md](docs/THREATS.md): who can do what, case by case
-- [host/README.md](host/README.md): the host library, tools and tests
-- [docs/BUILDING.md](docs/BUILDING.md): building, flashing and the emulator
+- [PROJECT.md](docs/PROJECT.md) covers the idea and what's been decided.
+- [DESIGN.md](docs/DESIGN.md) covers the key tree and the signatures.
+- [PROTOCOL.md](docs/PROTOCOL.md) covers what a site does.
+- [THREATS.md](docs/THREATS.md) walks through who can do what.
+- [host/README.md](host/README.md) covers the host library, tools and tests.
+- [BUILDING.md](docs/BUILDING.md) covers building, flashing and the emulator.
 
 
 ## License
 
-As with Jade, the collection is under the GPL v3 ([COPYING](COPYING)), and
-individual components can be used under their own licenses.  Blockstream's
-original files are MIT ([LICENSE](LICENSE)).
+Same as Jade. The collection is GPL v3 ([COPYING](COPYING)), and individual
+components can be used under their own licenses. Blockstream's original files
+are MIT ([LICENSE](LICENSE)).
