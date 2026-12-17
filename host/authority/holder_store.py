@@ -50,6 +50,15 @@ class HolderFile:
             raise HolderFileError('a holder id is 16 bytes and a secret 32')
         data = self._load()
         data[holder_id.hex()] = secret.hex()
+        self._write(data)
+
+    def delete(self, holder_id: bytes):
+        """Durably drop a holder's secret (nothing if it is not there)."""
+        data = self._load()
+        if data.pop(holder_id.hex(), None) is not None:
+            self._write(data)
+
+    def _write(self, data: dict):
         directory = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(directory, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, prefix='.holder-')  # created 0600

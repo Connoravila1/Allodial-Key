@@ -1,18 +1,26 @@
 """Command line for Allodial Key: the computer's side of the key tree.
 
-  python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121 | ble:AA:BB:CC:DD:EE:FF[/random]] [--home DIR] <command> ...
+  python3 -m authority.cli [--device serial:/dev/ttyACM0 | tcp:localhost:30121 | ble:AA:BB:CC:DD:EE:FF[/random]] [--home DIR] [--store keyring|files] <command> ...
 
-The device holds the seed.  This computer keeps, in --home (default
-./authority-home), only what the device gives it: a wallet's watch-only key
-and, if you allow it, one everyday branch.
+The device holds the seed.  This computer keeps only what the device gives it: a wallet's
+watch-only key and, if you allow it, one everyday branch, plus the holder secrets that unlock the
+device.  The watch-only key and the state files (public data) are files in --home (default
+./authority-home).  The secrets, the everyday branch and the holder secrets, go in the OS login
+keyring (the Secret Service on the session bus), or with --store files (or AUTHORITY_STORE=files)
+in --home as everyday-N.json and holder-secrets.json (readable only by you).  The keyring is the
+default; if it is unavailable the command stops and says so, it never falls back to files.
 
 Device commands (each is shown on the device and needs your accept; the pages
 are printed here too, for a device whose screen you cannot read):
   info                                  firmware version and state
-  unlock [--network mainnet]            PIN unlock, with this computer's holder secret (holder-secrets.json in --home)
+  unlock [--network mainnet]            PIN unlock, with this computer's holder secret (from the store, see --store)
   holders                               the ids of the holders that can unlock the device (unlocked)
-  add-holder [--holder-home DIR]        add a holder: its secret is kept in DIR (default --home); another DIR, or
-                                        another computer, makes a second holder.  Confirm and enter the PIN on the device
+  add-holder [--holder-home DIR]        add a holder: its secret is kept in the store; with --holder-home it is a file
+                                        in DIR (put it on other media, or another computer, for a second holder).
+                                        Confirm and enter the PIN on the device
+  move-to-keyring                       copy the everyday-N.json and holder-secrets.json in --home into the keyring,
+                                        read each back, and only then erase the files (zeros, fsync, unlink); all or
+                                        nothing, and it refuses if the keyring has a different value for one
   remove-holder ID_HEX                  remove a holder (confirm on the device); the last one cannot be removed
   test-seed                             DEBUG BUILDS ONLY: load the public test mnemonic
   watchonly                             fetch and keep the wallet's watch-only key
@@ -55,9 +63,10 @@ from . import keys as K
 from . import screen
 from .device import Device, DeviceError
 from .holder import DeviceHolder, HolderError, SoftwareHolder
-from .holder_store import HolderFile, HolderFileError
+from .holder_store import HolderFileError
 from .message import MessageError, check, message_hash, verify, verify_owner_message, verify_owner_replace
 from .secp import schnorr_sign, xonly_pubkey
+from .secret_store import FileStore, SecretStoreError, StoreHolder, get_everyday, make_store, move_to_keyring, put_everyday
 from .server import Client
 
 TEST_MNEMONIC = 'abandon ' * 11 + 'about'
@@ -125,15 +134,24 @@ class Home:
         d = self.load(f'watchonly-{wallet}.json')
         return bytes.fromhex(d['chain_code']), bytes.fromhex(d['pubkey'])
 
-    def everyday(self, wallet: int):
-        d = self.load(f'everyday-{wallet}.json')
-        return d['generation'], bytes.fromhex(d['chain_code']), bytes.fromhex(d['privkey'])
+
+
+def everyday(store, wallet: int):
+    """The kept everyday branch: (generation, chain code, private key)."""
+    d = get_everyday(store, wallet)
+    if d is None:
+        raise SystemExit(f'no everyday branch of wallet {wallet} in {store.describe()}: fetch it from the device first')
+    return d['generation'], bytes.fromhex(d['chain_code']), bytes.fromhex(d['privkey'])
+
+
+def everyday_record(wallet: int, generation: int, cc: bytes, k: bytes) -> dict:
+    return {'wallet': wallet, 'generation': generation, 'chain_code': cc.hex(), 'privkey': k.hex()}
 
 
 PROTOCOL_COMMANDS = ('signup', 'signin', 'contact', 'chain', 'signin-chain')
 
 
-def run_protocol(a, home: Home) -> int:
+def run_protocol(a, home: Home, store) -> int:
     if not a.url:
         raise SystemExit('this command needs --url')
     w = a.wallet
@@ -151,7 +169,7 @@ def run_protocol(a, home: Home) -> int:
         else:
             name = f'protocol-{w}.json'
             state = home.load_optional(name)
-            g, cc, k = home.everyday(w)
+            g, cc, k = everyday(store(), w)
             wo = home.watchonly(w) if os.path.exists(home._file(f'watchonly-{w}.json')) else None
             holder = DeviceHolder(lambda: connect(a.device), g, (cc, k), w, wo)
             if a.cmd not in ('signin', 'signin-chain'):
@@ -177,9 +195,7 @@ def run_protocol(a, home: Home) -> int:
         if a.software_seed:
             out['generation'] = holder.generation
         elif a.cmd == 'replace':
-            home.save(f'everyday-{w}.json', {'wallet': w, 'generation': holder.generation,
-                                             'chain_code': holder.everyday[0].hex(),
-                                             'privkey': holder.everyday[1].hex()}, secret=True)
+            put_everyday(store(), w, everyday_record(w, holder.generation, *holder.everyday))
         home.save(name, out)
         return 0
     finally:
@@ -192,6 +208,9 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--device', default=os.environ.get('DEVICE', 'serial:/dev/ttyACM0'))
     p.add_argument('--home', default=os.environ.get('AUTHORITY_HOME', 'authority-home'))
+    p.add_argument('--store', choices=('keyring', 'files'), default=os.environ.get('AUTHORITY_STORE', 'keyring'),
+                   help='where the everyday key and holder secrets are kept: the OS login keyring (default) or '
+                        'files in --home (env AUTHORITY_STORE)')
     p.add_argument('--wallet', type=int, default=0)
     p.add_argument('--url', help='recognizer server for the protocol commands, e.g. http://127.0.0.1:8080')
     p.add_argument('--software-seed', metavar='MNEMONIC', help='protocol commands in software, from this mnemonic (tests only)')
@@ -201,6 +220,7 @@ def main(argv=None):
     sub.add_parser('holders')
     sub.add_parser('add-holder').add_argument('--holder-home', metavar='DIR',
                                               help='where the new holder\'s secret is kept (default --home)')
+    sub.add_parser('move-to-keyring')
     sub.add_parser('remove-holder').add_argument('id_hex')
     sub.add_parser('test-seed')
     sub.add_parser('watchonly')
@@ -239,6 +259,12 @@ def main(argv=None):
         s.add_argument(f)
     a = p.parse_args(argv)
     home, w = Home(a.home), a.wallet
+    chosen = []
+
+    def store():
+        if not chosen:
+            chosen.append(make_store(a.store, a.home))
+        return chosen[0]
 
     try:
         # -- no device ---------------------------------------------------------
@@ -248,7 +274,7 @@ def main(argv=None):
             print(K.new_mnemonic(12))
             return 0
         if a.cmd in PROTOCOL_COMMANDS or (a.cmd == 'replace' and a.url):
-            return run_protocol(a, home)
+            return run_protocol(a, home, store)
         if a.cmd == 'verify':
             ok = verify(bytes.fromhex(a.pubkey), a.context, a.message, bytes.fromhex(a.sig))
             print('valid' if ok else 'INVALID')
@@ -272,39 +298,48 @@ def main(argv=None):
             cc, pk = home.watchonly(w)
             print(f'owner     {K.owner_pubkey_from_watchonly(cc, pk, a.context).hex()}')
             try:
-                g, bcc, bk = home.everyday(w)
+                g, bcc, bk = everyday(store(), w)
                 print(f'everyday  {xonly_pubkey(K.everyday_seckey_from_branch(bcc, bk, a.context)).hex()}'
                       f'  (generation {g})')
             except SystemExit:
                 print('everyday  (no everyday branch kept)')
             return 0
         if a.cmd == 'sign-everyday':
-            g, bcc, bk = home.everyday(w)
+            g, bcc, bk = everyday(store(), w)
             sk = K.everyday_seckey_from_branch(bcc, bk, a.context)
             sig = schnorr_sign(message_hash(a.context, a.message), sk, os.urandom(32))
             print(f'everyday  {xonly_pubkey(sk).hex()}  (generation {g})')
             print(f'signature {sig.hex()}')
             return 0
 
+        if a.cmd == 'move-to-keyring':
+            n = move_to_keyring(FileStore(a.home), make_store('keyring', a.home))
+            print(f'{n} secret(s) from {a.home} are in the keyring and the files are erased' if n
+                  else f'no everyday-N.json or holder-secrets.json in {a.home}: nothing to move')
+            return 0
+
         # -- device ----------------------------------------------------------
+        if a.cmd in ('unlock', 'add-holder'):
+            (FileStore(a.holder_home) if a.cmd == 'add-holder' and a.holder_home else store()).names('holder')
+        elif a.cmd == 'everyday':
+            store().names('everyday')   # fail before the device asks for an approval, not after
         with connect(a.device) as dev:
             if a.cmd == 'info':
                 for k, v in sorted(dev.version_info().items()):
                     print(f'{k:24} {v}')
             elif a.cmd == 'unlock':
                 print('Enter your PIN on the device...')
-                holders = HolderFile(home._file('holder-secrets.json'))
+                holders = StoreHolder(store())
                 print('unlocked' if dev.auth_user(a.network, holder=holders) else 'not unlocked')
             elif a.cmd == 'holders':
-                held = set(HolderFile(home._file('holder-secrets.json')).ids())
+                held = set(StoreHolder(store()).ids())
                 for hid in dev.list_holders():
-                    print(hid.hex() + ('  (held in --home)' if hid in held else ''))
+                    print(hid.hex() + ('  (held here)' if hid in held else ''))
             elif a.cmd == 'add-holder':
-                where = os.path.join(a.holder_home, 'holder-secrets.json') if a.holder_home \
-                    else home._file('holder-secrets.json')
+                target = FileStore(a.holder_home) if a.holder_home else store()
                 print('Confirm and enter your PIN on the device...')
-                hid = dev.add_holder(HolderFile(where))
-                print(f'added holder {hid.hex()}, its secret is kept in {where}')
+                hid = dev.add_holder(StoreHolder(target))
+                print(f'added holder {hid.hex()}, its secret is kept in {target.describe()}')
             elif a.cmd == 'remove-holder':
                 try:
                     hid = bytes.fromhex(a.id_hex)
@@ -327,9 +362,8 @@ def main(argv=None):
             elif a.cmd == 'everyday':
                 show(screen.pages(screen.EVERYDAY, wallet=w, generation=a.generation))
                 cc, k = dev.get_everyday(a.generation, w)
-                home.save(f'everyday-{w}.json', {'wallet': w, 'generation': a.generation, 'chain_code': cc.hex(),
-                                                 'privkey': k.hex()}, secret=True)
-                print(f'kept in {home.path}: everyday branch of wallet {w}, generation {a.generation}')
+                put_everyday(store(), w, everyday_record(w, a.generation, cc, k))
+                print(f'kept in {store().describe()}: everyday branch of wallet {w}, generation {a.generation}')
             elif a.cmd == 'pubkey':
                 show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context))
                 pk, hpk = dev.get_owner_keys(a.context, w)
@@ -359,7 +393,7 @@ def main(argv=None):
                 print(f'new everyday key {new.hex()}  (generation {a.generation})')
                 print(f'signature        {sig.sig.hex()}  (anti-exfil checked)')
                 print(f'hash signature   ({len(sig.hash_sig)} bytes, checked) in {out}')
-    except (DeviceError, MessageError, HolderError, HolderFileError, ValueError, OSError) as e:
+    except (DeviceError, MessageError, HolderError, HolderFileError, SecretStoreError, ValueError, OSError) as e:
         print(f'refused: {e}')
         return 1
     return 0

@@ -1,7 +1,7 @@
 """The holder's local app: the browser's way to your keys, with no extension.
 
   python3 -m authority.app --software-seed "MNEMONIC" [--port 47110]      tests only
-  python3 -m authority.app --device serial:/dev/ttyACM0 [--home DIR] [--wallet N] [--port 47110]
+  python3 -m authority.app --device serial:/dev/ttyACM0 [--home DIR] [--store keyring|files] [--wallet N] [--port 47110]
 
 A site sends the browser to http://127.0.0.1:47110/authorize?context=..&challenge=..&action=signin|signup|contact
 &return=URL[&address=..&sequence=..] (a plain link).  This app shows what is
@@ -39,7 +39,8 @@ must be this app's own; Sec-Fetch-Site, when present, must be same-origin.
 State.  Approving sign-up, sign-in or a contact address changes nothing the
 holder keeps (no chain step, no new generation), so nothing is saved.  The
 software holder starts at generation 0, in memory.  With --device the
-generation comes from --home (the CLI's everyday-N.json), and the device is
+generation comes from the everyday key the CLI kept (the OS keyring, or with --store files
+everyday-N.json in --home), and the device is
 opened for each approval and closed after.
 """
 
@@ -299,13 +300,16 @@ def software_app(mnemonic: str, wallet: int = 0) -> HolderApp:
     return HolderApp(lambda: (holder, lambda: None))
 
 
-def device_app(spec: str, home: str, wallet: int = 0) -> HolderApp:
-    from .cli import Home, connect
+def device_app(spec: str, home: str, wallet: int = 0, store=None) -> HolderApp:
+    """The app on a device.  `store` keeps the everyday key (default: files in `home`)."""
+    from .cli import Home, connect, everyday
     from .holder import DeviceHolder
+    from .secret_store import FileStore
     h = Home(home)
+    store = store or FileStore(home)
 
     def make():
-        g, cc, k = h.everyday(wallet)
+        g, cc, k = everyday(store, wallet)
         wo = h.watchonly(wallet) if os.path.exists(h._file(f'watchonly-{wallet}.json')) else None
         holder = DeviceHolder(lambda: connect(spec), g, (cc, k), wallet, wo)
         return holder, holder.close
@@ -318,6 +322,9 @@ def main(argv=None):
     p.add_argument('--software-seed', metavar='MNEMONIC', help='sign in software from this mnemonic (tests only)')
     p.add_argument('--device', help='serial:/dev/ttyACM0, tcp:host:port or ble:ADDR (see authority.cli)')
     p.add_argument('--home', default=os.environ.get('AUTHORITY_HOME', 'authority-home'))
+    p.add_argument('--store', choices=('keyring', 'files'), default=os.environ.get('AUTHORITY_STORE', 'keyring'),
+                   help='where the everyday key is kept: the OS login keyring (default) or everyday-N.json '
+                        'in --home (env AUTHORITY_STORE)')
     p.add_argument('--wallet', type=int, default=0)
     p.add_argument('--port', type=int, default=PORT)
     a = p.parse_args(argv)
@@ -328,7 +335,13 @@ def main(argv=None):
             raise SystemExit('the mnemonic is not valid (words or checksum)')
         app = software_app(a.software_seed, a.wallet)
     else:
-        app = device_app(a.device, a.home, a.wallet)
+        from .secret_store import SecretStoreError, make_store
+        try:
+            store = make_store(a.store, a.home)
+            store.names('everyday')     # fail now, with the reason, rather than at the first sign-in
+        except SecretStoreError as e:
+            raise SystemExit(f'refused: {e}')
+        app = device_app(a.device, a.home, a.wallet, store)
     srv = make_app_server(app, a.port)
     print(f'holder app on http://127.0.0.1:{srv.server_address[1]}/', file=sys.stderr)
     try:

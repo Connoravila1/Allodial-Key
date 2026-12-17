@@ -16,6 +16,7 @@ Python 3.10+, standard library only.  The design is in
 | `authority/protocol.py` | the recognizer protocol's statements, challenge format and hash chain ([../docs/PROTOCOL.md](../docs/PROTOCOL.md)) |
 | `authority/recognizer.py` | the reference recognizer: verifies everything, stores public data only, optional JSON store |
 | `authority/holder.py` | the holder's side: `SoftwareHolder` (seed, tests only) and `DeviceHolder` (owner actions on the device) |
+| `authority/secret_store.py` | where the computer keeps its secrets: the OS login keyring (Secret Service over a minimal D-Bus client) or files |
 | `authority/server.py` | the reference site: the protocol over HTTP on 127.0.0.1, plus a small client |
 | `authority/bip39-english.txt` | the BIP39 English word list (same bytes as libwally's, hash checked on load) |
 | `authority/cli.py` | command line (`python3 -m authority.cli --help`) |
