@@ -51,7 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import keys as K
 from . import protocol as P
-from .holder import HolderError, SoftwareHolder
+from .holder import DeviceUnavailable, HolderError, SoftwareHolder
 from .message import context_valid
 
 PORT = 47110
@@ -252,6 +252,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, page('Denied', '<h1>Denied</h1><p>Nothing was signed. You can close this tab.</p>'))
         try:
             body = self.app.sign(request)
+        except DeviceUnavailable:
+            return self._error(503, 'Connect your signing device to do this, then start again from the site.')
         except (HolderError, P.ProtocolError, OSError, ValueError) as e:
             return self._error(500, f'could not sign: {e}')
         e = html.escape
@@ -285,8 +287,8 @@ def device_app(spec: str, home: str, wallet: int = 0) -> HolderApp:
     def make():
         g, cc, k = h.everyday(wallet)
         wo = h.watchonly(wallet) if os.path.exists(h._file(f'watchonly-{wallet}.json')) else None
-        dev = connect(spec)
-        return DeviceHolder(dev, g, (cc, k), wallet, wo), dev.close
+        holder = DeviceHolder(lambda: connect(spec), g, (cc, k), wallet, wo)
+        return holder, holder.close
     return HolderApp(make)
 
 

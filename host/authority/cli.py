@@ -139,7 +139,7 @@ def run_protocol(a, home: Home) -> int:
     w = a.wallet
     client = Client(a.url)
     info = client.info()
-    dev = None
+    holder = None
     try:
         if a.software_seed:
             if not K.mnemonic_valid(a.software_seed):
@@ -153,9 +153,9 @@ def run_protocol(a, home: Home) -> int:
             state = home.load_optional(name)
             g, cc, k = home.everyday(w)
             wo = home.watchonly(w) if os.path.exists(home._file(f'watchonly-{w}.json')) else None
-            dev = connect(a.device)
-            holder = DeviceHolder(dev, g, (cc, k), w, wo)
-            print('Approve on the device each page it shows.')
+            holder = DeviceHolder(lambda: connect(a.device), g, (cc, k), w, wo)
+            if a.cmd not in ('signin', 'signin-chain'):
+                print('Approve on the device each page it shows.')
         holder.chains = state.get('chains', {})
         if a.cmd == 'signup':
             req, body = 'signup', holder.signup(info, a.context)
@@ -183,8 +183,8 @@ def run_protocol(a, home: Home) -> int:
         home.save(name, out)
         return 0
     finally:
-        if dev:
-            dev.close()
+        if holder is not None:
+            getattr(holder, 'close', lambda: None)()
 
 
 def main(argv=None):

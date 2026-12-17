@@ -7,6 +7,9 @@ browser does it: follow the link, press Approve, submit the auto-form.
 import html
 import http.cookiejar
 import json
+import os
+import shutil
+import tempfile
 import re
 import threading
 import unittest
@@ -14,7 +17,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from authority.app import (AUTOSUBMIT_HASH, HolderApp, make_app_server, return_allowed, software_app)
+from authority import keys as K
+from authority.app import (AUTOSUBMIT_HASH, HolderApp, device_app, make_app_server, return_allowed, software_app)
 from authority.web import make_site_server
 
 MNEMONIC = 'abandon ' * 11 + 'about'
@@ -200,6 +204,52 @@ class TestStory(WebCase):
         self.assertEqual(r.status, 403)
         self.assertEqual(self.site.rec.accounts, {})
         self.assertEqual(self.b.get(self.site_url + '/account').status, 303)
+
+
+class TestNoDevice(WebCase):
+    """Device mode opens the device only for owner actions."""
+
+    def use_unreachable_device(self, spec, watchonly=True):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        seed = K.bip39_seed(MNEMONIC)
+        cc, k = K.everyday_branch(seed, 0, 0)
+        with open(os.path.join(home, 'everyday-0.json'), 'w') as f:
+            json.dump({'wallet': 0, 'generation': 0, 'chain_code': cc.hex(), 'privkey': k.hex()}, f)
+        if watchonly:
+            wcc, wpk = K.watchonly_key(seed, 0)
+            with open(os.path.join(home, 'watchonly-0.json'), 'w') as f:
+                json.dump({'wallet': 0, 'chain_code': wcc.hex(), 'pubkey': wpk.hex()}, f)
+        self.app.make_holder = device_app(spec, home).make_holder
+
+    def test_signin_without_device_signup_asks_for_it(self):
+        self.signup()                                   # with the software holder
+        self.b.post(self.site_url + '/signout', {})
+        for spec in ('tcp:127.0.0.1:1', 'serial:/nonexistent/ttyACM9'):
+            self.use_unreachable_device(spec)
+            r = self.submit(self.approve(self.approval(self.home_link())))
+            self.assertEqual(r.status, 303)
+            self.assertIn('Your account', self.account().body)
+            self.b.post(self.site_url + '/signout', {})
+        # contact is an owner action: friendly message, nothing posted
+        self.submit(self.approve(self.approval(self.home_link())))
+        r = self.b.post(self.site_url + '/contact', {'address': 'me@example.org'})
+        r = self.approve(self.approval(r.headers['Location']))
+        self.assertEqual(r.status, 503)
+        self.assertIn('Connect your signing device to do this', r.body)
+        self.assertNotIn('Traceback', r.body)
+        self.assertIn('Contact address: none', self.account().body)
+
+    def test_signup_without_device_asks_for_it(self):
+        self.use_unreachable_device('tcp:127.0.0.1:1')
+        r = self.approve(self.approval(self.home_link()))   # unknown account: the site offers signup
+        self.assertEqual(r.status, 200)                      # sign-in needs no device even for the owner key
+        r = self.submit(r)
+        self.assertIn('unknown account', r.body)
+        r = self.approve(self.approval(link(r.body)))
+        self.assertEqual(r.status, 503)
+        self.assertIn('Connect your signing device to do this', r.body)
+        self.assertEqual(self.site.rec.accounts, {})
 
 
 class TestSecurity(WebCase):

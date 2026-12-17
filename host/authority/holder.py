@@ -27,6 +27,10 @@ class HolderError(ValueError):
     pass
 
 
+class DeviceUnavailable(HolderError):
+    """An owner action needs the device and it can't be reached."""
+
+
 class Holder:
     wallet = 0
     generation = 0
@@ -171,15 +175,31 @@ class SoftwareHolder(Holder):
 class DeviceHolder(Holder):
     """Owner actions on the device (device.Device); everyday signatures and
     chains in software from the everyday branch the device gave this computer.
+    `device` is a Device, or a function that opens one: that is called on the
+    first owner action only, so sign-in works with no device reachable.
+    `close()` closes a device this holder opened.
     `watchonly` (chain code, public key), if given, lets sign-in and the
     chain name the owner key without asking the device."""
 
     def __init__(self, device, generation: int, everyday, wallet: int = 0, watchonly=None):
         super().__init__()
-        self.device, self.wallet, self.generation = device, wallet, generation
+        self._device, self.wallet, self.generation = device, wallet, generation
         self.everyday = everyday
         self.watchonly = watchonly
         self._keys = {}
+
+    @property
+    def device(self):
+        if callable(self._device):
+            try:
+                self._device = self._device()
+            except (OSError, ImportError) as e:
+                raise DeviceUnavailable(f'Connect your signing device to do this ({e})')
+        return self._device
+
+    def close(self):
+        if self._device is not None and not callable(self._device):
+            self._device.close()
 
     def _owner_keys(self, context):
         if context not in self._keys:
