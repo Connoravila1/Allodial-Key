@@ -14,16 +14,22 @@ Each line: what the attacker gets, and whether the signer's bar holds.
 
 ## 1. Someone steals the laptop
 
-- Gets: the everyday key (a plain file, readable by the user's account,
-  `everyday-N.json`), the watch-only key, and the holder secret (half of what
-  unlocks the signer).  With the everyday key they sign in as you wherever it
-  is registered, until you replace it.
+- Gets: the watch-only key, a plain file, which gives the public keys for
+  every site.  The everyday key and the holder secret (half of what unlocks
+  the signer) are in the OS login keyring (`--store keyring`, the default;
+  `host/authority/secret_store.py`), which is encrypted with the login
+  password.  With the laptop off or locked, the thief has neither, even on an
+  unencrypted disk, and a copy or backup of the home folder carries neither.
+- With the login password, or a laptop taken while logged in and unlocked:
+  the everyday key and the holder secret too.  With the everyday key they
+  sign in wherever it is registered, until it is replaced.
 - Does not get: the owner key, the seed, or the signer's PIN.
-- Also learns: which account is yours at any site, since the watch-only and
-  everyday keys give your public keys for every site.  Not a takeover; it is
-  a privacy loss.
-- Bar: holds.  Open: the everyday file has no lock of its own (the OS login
-  keyring is the proposed fix, not built).
+- Also learns: which account is the owner's at any site, since the
+  watch-only and everyday keys give the public keys for every site.  Not a
+  takeover; it is a privacy loss.
+- Bar: holds while the laptop is off or locked.  With `--store files` both
+  secrets are plain files again (`everyday-N.json`, `holder-secrets.json`),
+  readable by anyone who can read the disk.
 
 ## 2. Someone takes the laptop and the signer together
 
@@ -34,15 +40,17 @@ Each line: what the attacker gets, and whether the signer's bar holds.
 - Bar: holds against guessing at the signer, as long as the PIN is not also
   stored or typed on the laptop (so a laptop PIN must never be the signer's
   PIN).  It does **not** hold against someone who reads the signer's flash
-  chip: with the holder secret from the laptop they can try all PINs off the
-  device, about half an hour for six digits.  Flash encryption and secure
+  chip: with the holder secret from the laptop (which takes the keyring open:
+  the login password, or a laptop taken while unlocked) they can try all
+  PINs off the device, about half an hour for six digits.  Flash encryption and secure
   boot close this; they write the chip's one-time fuses, so they go on the
   real board only, not the test LilyGO.
 
 ## 3. Malware on the laptop
 
-- Gets: everything in 1, including the everyday key once it is unlocked, and
-  whatever you type.
+- Gets: everything in 1, including the everyday key and the holder secret,
+  and whatever is typed.  The keyring does not stop it: any program running
+  as the logged-in user can ask the open keyring for an item.
 - Can ask the signer for anything, but every owner action, every key it
   hands out and the everyday branch all wait for your approval on the
   signer's own screen (`approve()`, `main/process/authority_rpc.c`).  The
@@ -69,8 +77,8 @@ Each line: what the attacker gets, and whether the signer's bar holds.
   another (USB) was accepted.  Now it is refused and the exchange carries on.
 - **Fixed: adding a computer checked the PIN without counting.**  Now a wrong
   PIN there costs an attempt, as at unlock.
-- Bar: holds, with the fixes above.  Tested on the emulator; not yet on the
-  board.
+- Bar: holds, with the fixes above.  Tested on the emulator and on the
+  LilyGO.
 
 
 ## 4. A site is breached
