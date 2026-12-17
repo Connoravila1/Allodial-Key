@@ -178,7 +178,7 @@ static void boot_process(void)
     const bool create_event_loop = false;
     gui_init(gui_handle, create_event_loop);
 
-    // Display splash screen with Blockstream logo.  Carry out further initialisation
+    // Display splash screen.  Carry out further initialisation
     // while that screen is shown for a short time.  Then test to see whether the
     // user clicked the front button.  If they did, we offer to reset the jade
     // (one-time passkey required).

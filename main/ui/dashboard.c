@@ -9,19 +9,6 @@
 #include "process.h"
 #include "utils/malloc_ext.h"
 
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-extern const uint8_t fccstart[] asm("_binary_fcc_bin_gz_start");
-extern const uint8_t fccend[] asm("_binary_fcc_bin_gz_end");
-extern const uint8_t cestart[] asm("_binary_ce_bin_gz_start");
-extern const uint8_t ceend[] asm("_binary_ce_bin_gz_end");
-extern const uint8_t weeestart[] asm("_binary_weee_bin_gz_start");
-extern const uint8_t weeeend[] asm("_binary_weee_bin_gz_end");
-#if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)
-extern const uint8_t telecstart[] asm("_binary_telec_bin_gz_start");
-extern const uint8_t telecend[] asm("_binary_telec_bin_gz_end");
-#endif
-#endif
-
 static gui_view_node_t* make_home_screen_panel_item(const color_t color, home_menu_entry_t* entry)
 {
     JADE_ASSERT(entry);
@@ -191,13 +178,7 @@ gui_activity_t* make_startup_options_activity(void)
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
-    btn_data_t menubtns[] = { { .txt = "Factory Reset", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_RESET }
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-        // Legal screens only apply to official Jade hw
-        ,
-        { .txt = "Legal", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_LEGAL }
-#endif
-    };
+    btn_data_t menubtns[] = { { .txt = "Factory Reset", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_RESET } };
 
     return make_menu_activity("Boot Menu", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
@@ -380,11 +361,6 @@ gui_activity_t* make_info_activity(const char* fw_version)
 
     btn_data_t menubtns[] = { { .content = splitfw, .ev_id = BTN_SETTINGS_INFO_FWVERSION },
         { .txt = "Device Info", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE_INFO }
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-        // Legal screens only apply to official Jade hw
-        ,
-        { .txt = "Legal", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_LEGAL }
-#endif
     };
 
     gui_activity_t* const act = make_menu_activity("Info", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
@@ -408,169 +384,6 @@ gui_activity_t* make_device_info_activity(void)
 
     return make_menu_activity("Device Info", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
-
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-
-#ifdef CONFIG_BOARD_TYPE_JADE
-#define JADE_FCC_ID "2AWI3BLOCK\n STREAMJD1"
-#define MAX_LEGAL_PAGE 5
-#else
-#define JADE_FCC_ID "2AWI3BLOCK\n STREAMJD2"
-#define MAX_LEGAL_PAGE 6
-#endif
-
-static void make_legal_page(link_activity_t* page_act, int legal_page)
-{
-    JADE_ASSERT(page_act);
-
-    const bool first_page = (legal_page == 0);
-    const bool last_page = (legal_page == MAX_LEGAL_PAGE);
-
-    // 'prev' and 'next' buttons - give 'exit' event on first/last page
-    btn_data_t hdrbtns[]
-        = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = first_page ? BTN_LEGAL_EXIT : BTN_LEGAL_PREV },
-              { .txt = ">", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = last_page ? BTN_LEGAL_EXIT : BTN_LEGAL_NEXT } };
-
-    gui_activity_t* const act = gui_make_activity();
-    gui_view_node_t* const parent = add_title_bar(act, "Certifications", hdrbtns, 2, NULL);
-    gui_view_node_t* node;
-
-    switch (legal_page) {
-    case 0: {
-        gui_view_node_t* hsplit;
-        gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 35, 65);
-        gui_set_padding(hsplit, GUI_MARGIN_ALL_DIFFERENT, 8, 4, 2, 4);
-        gui_set_parent(hsplit, parent);
-
-        Picture* const pic = get_picture(fccstart, fccend);
-        gui_make_picture(&node, pic);
-        gui_set_parent(node, hsplit);
-        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-
-        gui_view_node_t* vsplit;
-        gui_make_vsplit(&vsplit, GUI_SPLIT_RELATIVE, 2, 30, 70);
-        gui_set_parent(vsplit, hsplit);
-
-        gui_view_node_t* title;
-        gui_make_text(&title, "FCC ID", TFT_WHITE);
-        gui_set_parent(title, vsplit);
-        gui_set_align(title, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-
-        gui_make_text(&node, JADE_FCC_ID, TFT_WHITE);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 8, 0, 0, 12);
-        gui_set_parent(node, vsplit);
-        gui_set_align(node, GUI_ALIGN_TOP, GUI_ALIGN_LEFT);
-        break;
-    }
-    case 1: {
-        gui_make_text(&node,
-            "This device complies\n"
-            "with Part 15 of the FCC\n"
-            "rules. Operation is\n"
-            "subject to the following\n"
-            "two conditions: (1) this",
-            TFT_WHITE);
-        gui_set_parent(node, parent);
-        gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_TOP);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 8, 0, 0, 4);
-        break;
-    }
-    case 2: {
-        gui_make_text(&node,
-            "device may not cause\n"
-            "harmful interference\n"
-            "and (2) this device\n"
-            "must accept any\n"
-            "interference received",
-            TFT_WHITE);
-        gui_set_parent(node, parent);
-        gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_TOP);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 8, 0, 0, 4);
-        break;
-    }
-    case 3: {
-        gui_make_text(&node,
-            "including interference\n"
-            "that may cause\n"
-            "undesired operation.",
-            TFT_WHITE);
-        gui_set_parent(node, parent);
-        gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_TOP);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 8, 0, 0, 4);
-        break;
-    }
-    case 4: {
-        Picture* const pic = get_picture(cestart, ceend);
-        gui_make_picture(&node, pic);
-        gui_set_parent(node, parent);
-        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-        gui_set_padding(node, GUI_MARGIN_ALL_EQUAL, 12);
-        break;
-    }
-    case 5: {
-        Picture* const pic = get_picture(weeestart, weeeend);
-        gui_make_picture(&node, pic);
-        gui_set_parent(node, parent);
-        gui_set_align(node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
-        gui_set_padding(node, GUI_MARGIN_ALL_EQUAL, 12);
-        break;
-    }
-#if defined(CONFIG_BOARD_TYPE_JADE_V1_1) || defined(CONFIG_BOARD_TYPE_JADE_V2_ANY)
-    case 6: {
-        gui_view_node_t* hsplit;
-        gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 3, 36, 10, 54);
-        gui_set_parent(hsplit, parent);
-
-        Picture* const pic = get_picture(telecstart, telecend);
-        gui_make_picture(&node, pic);
-        gui_set_parent(node, hsplit);
-        gui_set_align(node, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 0, 8, 0, 0);
-
-        gui_make_text_font(&node, "O", TFT_WHITE, JADE_SYMBOLS_16x16_FONT);
-        gui_set_parent(node, hsplit);
-        gui_set_align(node, GUI_ALIGN_RIGHT, GUI_ALIGN_MIDDLE);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 0, 4, 2, 0);
-
-#if defined(CONFIG_BOARD_TYPE_JADE_V1_1)
-#define JP_COMPLIANCE_TEXT "211-210802"
-#else
-#define JP_COMPLIANCE_TEXT "219-259339"
-#endif
-        gui_make_text(&node, JP_COMPLIANCE_TEXT, TFT_WHITE);
-        gui_set_parent(node, hsplit);
-        gui_set_align(node, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
-        gui_set_padding(node, GUI_MARGIN_ALL_DIFFERENT, 0, 0, 0, 4);
-        break;
-    }
-#endif
-    default: {
-        JADE_ASSERT(false);
-    }
-    }
-
-    // Set the initially selected item to the next/verify (ie. the last) button
-    gui_set_activity_initial_selection(hdrbtns[1].btn);
-
-    // Copy activity and prev and next buttons into output struct
-    page_act->activity = act;
-    page_act->prev_button = first_page ? NULL : hdrbtns[0].btn;
-    page_act->next_button = last_page ? NULL : hdrbtns[1].btn;
-}
-
-gui_activity_t* make_legal_certifications_activity(void)
-{
-    // Chain the legal screen activities
-    link_activity_t page_act = {};
-    linked_activities_info_t act_info = {};
-    for (size_t j = 0; j <= MAX_LEGAL_PAGE; ++j) {
-        make_legal_page(&page_act, j);
-        gui_chain_activities(&page_act, &act_info);
-    }
-
-    return act_info.first_activity;
-}
-#endif
 
 gui_activity_t* make_storage_stats_activity(const size_t entries_used, const size_t entries_free)
 {

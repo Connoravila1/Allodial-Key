@@ -110,24 +110,6 @@ static void gui_task(void* args);
 static void repaint_node(gui_view_node_t* node);
 static struct view_node_button_data* node_get_button_data(gui_view_node_t* node);
 
-#ifdef CONFIG_LIBJADE
-#if HOME_SCREEN_DEEP_STATUS_BAR
-#define statusbar_logo_end _binary_statusbar_large_bin_gz_end
-#define statusbar_logo_start _binary_statusbar_large_bin_gz_start
-#else
-#define statusbar_logo_end _binary_statusbar_small_bin_gz_end
-#define statusbar_logo_start _binary_statusbar_small_bin_gz_start
-#endif
-#else
-#if HOME_SCREEN_DEEP_STATUS_BAR
-extern const uint8_t statusbar_logo_start[] asm("_binary_statusbar_large_bin_gz_start");
-extern const uint8_t statusbar_logo_end[] asm("_binary_statusbar_large_bin_gz_end");
-#else
-extern const uint8_t statusbar_logo_start[] asm("_binary_statusbar_small_bin_gz_start");
-extern const uint8_t statusbar_logo_end[] asm("_binary_statusbar_small_bin_gz_end");
-#endif
-#endif // CONFIG_LIBJADE
-
 static void free_view_node(gui_view_node_t* node);
 
 static void make_status_bar(void)
@@ -142,27 +124,12 @@ static void make_status_bar(void)
     gui_view_node_t* name_parent;
     gui_make_fill(&name_parent, TFT_BLACK, FILL_PLAIN, NULL);
 
-    // Status bar logo image (size appropriate)
-    const Picture* const logopic = get_picture(statusbar_logo_start, statusbar_logo_end);
-
 #if HOME_SCREEN_DEEP_STATUS_BAR
-    // Make an hsplit for the logo on the left, and info on the right
-    gui_view_node_t* hsplit;
-    gui_make_hsplit(&hsplit, GUI_SPLIT_RELATIVE, 2, 100 - HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT,
-        HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT);
-    gui_set_padding(hsplit, GUI_MARGIN_ALL_DIFFERENT, 0, 2, 0, 2);
-    gui_set_parent(hsplit, status_bar.root);
-
-    // LHS - logo image
-    gui_view_node_t* logo;
-    gui_make_picture(&logo, logopic);
-    gui_set_align(logo, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
-    gui_set_parent(logo, hsplit);
-
-    // RHS - Info ; vsplit, the status icons above and the name below
+    // vsplit, the status icons above and the name below
     gui_view_node_t* vsplit;
     gui_make_vsplit(&vsplit, GUI_SPLIT_RELATIVE, 2, 50, 50);
-    gui_set_parent(vsplit, hsplit);
+    gui_set_padding(vsplit, GUI_MARGIN_ALL_DIFFERENT, 0, 2, 0, 2);
+    gui_set_parent(vsplit, status_bar.root);
 
     // Status icons - hsplit above the name
     gui_make_hsplit(&status_parent, GUI_SPLIT_RELATIVE, 3, 28, 28, 44);
@@ -173,16 +140,10 @@ static void make_status_bar(void)
     gui_set_parent(name_parent, vsplit);
     name_alignment = GUI_ALIGN_RIGHT;
 #else
-    // Make an hsplit for the icon, name, and status icons
-    gui_make_hsplit(&status_parent, GUI_SPLIT_RELATIVE, 5, 10, HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT, 8, 8, 17);
+    // Make an hsplit for the name and status icons
+    gui_make_hsplit(&status_parent, GUI_SPLIT_RELATIVE, 4, HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT, 8, 8, 17);
     gui_set_padding(status_parent, GUI_MARGIN_ALL_DIFFERENT, 3, 0, 0, 4);
     gui_set_parent(status_parent, status_bar.root);
-
-    // LHS - logo image
-    gui_view_node_t* logo;
-    gui_make_picture(&logo, logopic);
-    gui_set_align(logo, GUI_ALIGN_LEFT, GUI_ALIGN_MIDDLE);
-    gui_set_parent(logo, status_parent);
 
     // The first part is for the name, aligned left
     gui_set_parent(name_parent, status_parent);
@@ -212,7 +173,7 @@ static void make_status_bar(void)
     JADE_ASSERT(name_parent);
     JADE_ASSERT(name_parent->kind == FILL);
     JADE_ASSERT(name_alignment != GUI_ALIGN_CENTER);
-    gui_make_text_font(&status_bar.title, "Jade", TFT_WHITE, GUI_TITLE_FONT);
+    gui_make_text_font(&status_bar.title, "Allodial Key", TFT_WHITE, GUI_TITLE_FONT);
     gui_set_align(status_bar.title, name_alignment, GUI_ALIGN_MIDDLE);
     gui_set_parent(status_bar.title, name_parent);
 
@@ -3093,22 +3054,12 @@ void gui_set_activity_title(gui_activity_t* activity, const char* title)
 
 gui_activity_t* gui_current_activity(void) { return current_activity; }
 
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-extern const uint8_t splashstart[] asm("_binary_splash_bin_gz_start");
-extern const uint8_t splashend[] asm("_binary_splash_bin_gz_end");
-#endif
-
 gui_activity_t* gui_display_splash(void)
 {
     gui_activity_t* const act = gui_make_activity();
     gui_view_node_t* splash_node = NULL;
 
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-    Picture* const pic = get_picture(splashstart, splashend);
-    gui_make_picture(&splash_node, pic);
-#else
-    gui_make_text(&splash_node, "Jade DIY", TFT_WHITE);
-#endif
+    gui_make_text(&splash_node, "Allodial Key", TFT_WHITE);
     gui_set_align(splash_node, GUI_ALIGN_CENTER, GUI_ALIGN_MIDDLE);
     gui_set_parent(splash_node, act->root_node);
 

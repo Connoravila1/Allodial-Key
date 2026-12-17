@@ -19,8 +19,6 @@
 #include "libjade.h"
 #include "libjade_port.h"
 
-#include "icons.inc"
-
 // Prevent secp symbols being externally visible in our final shared library
 #define SECP256K1_API
 

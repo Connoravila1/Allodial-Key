@@ -9,19 +9,6 @@ if(CONFIG_ETH_USE_OPENETH)
     endif()
 endif()
 
-if (CONFIG_BOARD_TYPE_JADE_ANY)
-    list(APPEND logo_files ${PROJECT_DIR}/logo/splash.bin.gz ${PROJECT_DIR}/logo/ce.bin.gz ${PROJECT_DIR}/logo/fcc.bin.gz ${PROJECT_DIR}/logo/weee.bin.gz)
-    if (CONFIG_BOARD_TYPE_JADE_V1_1 OR CONFIG_BOARD_TYPE_JADE_V2_ANY)
-        list(APPEND logo_files ${PROJECT_DIR}/logo/telec.bin.gz)
-    endif()
-endif()
-
-if (CONFIG_DISPLAY_HEIGHT GREATER_EQUAL 170)
-    list(APPEND logo_files ${PROJECT_DIR}/logo/statusbar_large.bin.gz)
-else()
-    list(APPEND logo_files ${PROJECT_DIR}/logo/statusbar_small.bin.gz)
-endif()
-
 if(CONFIG_AMALGAMATED_BUILD)
     set(wallydir "${PROJECT_DIR}/components/libwally-core")
     list(APPEND wallydirs "${wallydir}" "${wallydir}/upstream" "${wallydir}/upstream/src" "${wallydir}/upstream/src/ccan")
@@ -41,7 +28,7 @@ idf_component_register(SRC_DIRS "."
                           "${wallydirs}"
                           "${secpdir}"
         PRIV_REQUIRES libwally-core libsodium esp32-rotary-encoder k_quirc bootloader_support app_update nvs_flash bt autogenlang cbor esp_netif esp32_deflate cUR driver mbedtls http_parser esp_hw_support efuse esp_eth esp_http_server esp_lcd usb vfs app_trace spi_flash
-        EMBED_FILES ${logo_files} ${qemu_display_file})
+        EMBED_FILES ${qemu_display_file})
 
 if(CONFIG_ETH_USE_OPENETH)
     if (CONFIG_QEMU_WEBDISPLAY)

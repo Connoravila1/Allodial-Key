@@ -139,9 +139,6 @@ gui_activity_t* make_display_settings_activity(void);
 gui_activity_t* make_info_activity(const char* fw_version);
 gui_activity_t* make_device_info_activity(void);
 
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-gui_activity_t* make_legal_certifications_activity(void);
-#endif
 gui_activity_t* make_storage_stats_activity(size_t entries_used, size_t entries_free);
 
 gui_activity_t* make_wallet_erase_pin_info_activity(void);
@@ -530,18 +527,6 @@ static bool offer_temporary_wallet_login(void)
     initialise_wallet(temporary_restore);
     return true;
 }
-
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-static void handle_legal(void)
-{
-    gui_activity_t* const first_activity = make_legal_certifications_activity();
-    gui_set_current_activity(first_activity);
-
-    while (sync_await_single_event(GUI_BUTTON_EVENT, BTN_LEGAL_EXIT, NULL, NULL, NULL, 0) != ESP_OK) {
-        // Wait until we get this event
-    }
-}
-#endif
 
 static void handle_change_pin(void)
 {
@@ -1166,12 +1151,6 @@ static void handle_settings(const bool startup_menu)
             // ofc if the user declines starting the process, staying in the loop is fine/correct.
             done = offer_temporary_wallet_login();
             break;
-
-#ifdef CONFIG_BOARD_TYPE_JADE_ANY
-        case BTN_SETTINGS_LEGAL:
-            handle_legal();
-            break;
-#endif
 
         default:
             // Unexpected event, just ignore
