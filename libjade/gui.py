@@ -399,7 +399,7 @@ def tk_basic_gui(jade, args):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Jade libjade GUI')
+    parser = argparse.ArgumentParser(description='Allodial Key libjade GUI')
     grp = parser.add_mutually_exclusive_group()
     grp.add_argument('--device', metavar='DEVICE',
                      help='Connect to daemon for CBOR via this device '

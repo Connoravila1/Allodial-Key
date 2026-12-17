@@ -62,7 +62,7 @@ typedef struct {
 
 static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_HOME_SCREEN_MENU_ENTRIES] = {
     // Uninitialised
-    { { .symbol = "1", .text = "Set Up Jade", .btn_id = BTN_INITIALIZE },
+    { { .symbol = "1", .text = "Set Up", .btn_id = BTN_INITIALIZE },
 #ifdef CONFIG_HAS_CAMERA
         { .symbol = "2", .text = "Air gap (QR)", .btn_id = BTN_AIRGAP },
 #endif
@@ -450,7 +450,7 @@ static void dispatch_message(jade_process_t* process)
 static void offer_jade_reset(void)
 {
     // Run 'Reset Jade?'  confirmation screen and wait for yes/no response
-    const char* question[] = { "Reset Jade and erase all", "PIN and wallet data?", "This cannot be undone!" };
+    const char* question[] = { "Reset and erase all", "PIN and wallet data?", "This cannot be undone!" };
     if (!await_yesno_activity_critical("Factory Reset", question, 3, false)) {
         // User decided against it
         return;
@@ -471,7 +471,7 @@ static void offer_jade_reset(void)
     JADE_ASSERT(ret > 0 && ret < sizeof(confirm_msg));
 
     digit_entry_t digit_entry = { .entry_type = DIGIT_ENTRY_PIN, .initial_state = RANDOM, .digits_shown = true };
-    make_digit_entry_activity(&digit_entry, "Reset Jade", confirm_msg);
+    make_digit_entry_activity(&digit_entry, "Reset device", confirm_msg);
     JADE_ASSERT(digit_entry.activity);
     JADE_STATIC_ASSERT(sizeof(num) == sizeof(digit_entry.digit));
 
@@ -487,14 +487,14 @@ static void offer_jade_reset(void)
 
     if (!sodium_memcmp(num, digit_entry.digit, sizeof(num))) {
         // Correct - erase all jade non-volatile storage
-        JADE_LOGI("User confirmed - erasing Jade data");
+        JADE_LOGI("User confirmed - erasing device data");
         if (storage_erase()) {
             // Erase succeeded, better reboot to re-initialise
             esp_restart();
         } else {
             // Erase failed ?    What can we do other than alert the user ?
             JADE_LOGE("Factory reset failed!");
-            await_error_2("Unable to completely", "reset Jade.");
+            await_error_2("Unable to completely", "reset device.");
         }
     } else {
         // Incorrect - continue to boot screen
@@ -531,7 +531,7 @@ static bool offer_temporary_wallet_login(void)
 static void handle_change_pin(void)
 {
     // Set flag to change pin on next successful auth/unlock
-    const char* message[] = { "Change your PIN", "after unlocking Jade?" };
+    const char* message[] = { "Change your PIN", "after unlocking?" };
     const bool change_pin = await_yesno_activity("Change PIN", message, 2, true);
     set_request_change_pin(change_pin);
 }

@@ -249,29 +249,39 @@ static void ble_start_advertising(void)
     const char* name;
     int rc;
 
-    // All we really need in the advertising packet is the device name ('Jade abcdef' - 11 bytes)
-    // and the service id (128bit - 16bytes) - with 2 bytes of overhead (type, length) per field,
-    // this takes up the entire advertising packet (31 bytes max.)
+    // The advertising packet (31 bytes max.) holds the service id (128bit - 16bytes) and 2 bytes of
+    // overhead (type, length) per field.  The device name ('Allodial abcdef' - 15 bytes) does not fit
+    // beside it, so it goes in the scan response, which scanning clients request automatically.
     name = ble_svc_gap_device_name();
-    fields.name = (uint8_t*)name;
-    fields.name_len = strlen(name);
-    fields.name_is_complete = 1;
 
     // It appears the test framework needs certain flags to be set - without them the tests fails to connect.
     // It also appears that the 128bit uuid causes the test framework to fail to detect the device in a scan.
     // However, the uuid is preferable since it allows clients to filter when scanning.
-    // Alas there is no space in the 31 bytes allowed to set both.
+    // Alas there is no space in the 31 bytes allowed to set both, so the unattended test build
+    // has the flags and the name in the advertising packet, and no uuid.
 #ifndef CONFIG_DEBUG_UNATTENDED_CI
     fields.uuids128 = (ble_uuid128_t[]){ service_uuid };
     fields.num_uuids128 = 1;
     fields.uuids128_is_complete = 1;
+
+    struct ble_hs_adv_fields rsp_fields = { 0 };
+    rsp_fields.name = (uint8_t*)name;
+    rsp_fields.name_len = strlen(name);
+    rsp_fields.name_is_complete = 1;
 #else
+    fields.name = (uint8_t*)name;
+    fields.name_len = strlen(name);
+    fields.name_is_complete = 1;
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
 #endif
 
     // This errors (with BLE_HS_EMSGSIZE, 4) if the serialised 'fields' bytes exceeds 31
     rc = ble_gap_adv_set_fields(&fields);
     JADE_ASSERT_MSG(rc == 0, "ble_gap_adv_set_fields() failed with error %d", rc);
+#ifndef CONFIG_DEBUG_UNATTENDED_CI
+    rc = ble_gap_adv_rsp_set_fields(&rsp_fields);
+    JADE_ASSERT_MSG(rc == 0, "ble_gap_adv_rsp_set_fields() failed with error %d", rc);
+#endif
 
     adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;

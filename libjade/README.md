@@ -1,8 +1,8 @@
 # libjade
 
-libjade provides the Jade firmware in a native library.
+libjade provides the Allodial Key firmware in a native library.
 
-It can be thought of as an emulated or virtual Jade device that runs using
+It can be thought of as an emulated or virtual Allodial Key device that runs using
 native code in the address space of the application linked to it.
 
 libjade exposes several RPC calls that allow an external program to read

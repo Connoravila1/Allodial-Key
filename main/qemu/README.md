@@ -9,7 +9,7 @@ You can then tag this as local_jade with
 
 ```docker tag blockstream/jade_builder@sha256:cbf0aabee7513dc8cad8f1d69a5e00f5b73bcd0965a44254627c0de4bfc8c4f2 local_jade```
 
-At this point we are ready to build and run Jade in qemu with the following:
+At this point we are ready to build and run Allodial Key in qemu with the following:
 
 ```./tools/switch_to.sh qemu --dev --psram --webdisplay```
 
@@ -19,7 +19,7 @@ After this the build files are ready and you can modify at any time any of the f
 
 ```docker run --rm -v $PWD:/jade -p 127.0.0.1:30121:30121/tcp -p 127.0.0.1:30122:30122/tcp local_jade /bin/bash -c "cd /jade && ./main/qemu/make_flash_img.sh && ./main/qemu/qemu_run.sh"```
 
-This will start the docker image, open the port 30121 to talk to Jade via tcp and 30122 to show the display on a webpage.
+This will start the docker image, open the port 30121 to talk to the device via tcp and 30122 to show the display on a webpage.
 
 If you do not have idf.py configured/installed you can also try the ```run_emulator.sh``` script which will automate the process of building the jade firmware in docker also:
 

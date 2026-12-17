@@ -1157,8 +1157,8 @@ void initialise_with_mnemonic(const bool temporary_restore)
     if (temporary_restore) {
         act = make_restore_mnemonic_activity(temporary_restore);
     } else {
-        const char* message[] = { "For setup instructions", "visit blockstream.com/", "jade" };
-        if (await_continueback_activity(NULL, message, 3, true)) {
+        const char* message[] = { "Welcome to", "Allodial Key" };
+        if (await_continueback_activity(NULL, message, 2, true)) {
             act = make_mnemonic_setup_type_activity();
         } else {
             // User decided against it

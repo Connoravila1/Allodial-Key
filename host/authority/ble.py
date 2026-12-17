@@ -7,7 +7,7 @@ itself: exchange MTU, find the device's UART-style service and its two
 characteristics by UUID, switch on indications, and write requests.  Whatever
 the device sends comes back as a byte stream for the CBOR reader.
 
-The firmware (a Jade fork, NimBLE) exposes:
+The firmware (NimBLE) exposes:
   service  6e400001-b5a3-f393-e0a9-e50e24dcca9e
   write    6e400002-...  (host to device; Write Request, encrypted+authenticated)
   indicate 6e400003-...  (device to host; Indications, each one confirmed)
@@ -56,7 +56,7 @@ PRIMARY_SERVICE, CHARACTERISTIC, CCCD = 0x2800, 0x2803, 0x2902
 PROP_WRITE_NO_RSP, PROP_WRITE, PROP_NOTIFY, PROP_INDICATE = 0x04, 0x08, 0x10, 0x20
 
 DEFAULT_MTU = 23
-WANT_MTU = 517          # what Jade accepts; the usable write is min(mtu - 3, 512)
+WANT_MTU = 517          # what the device accepts; the usable write is min(mtu - 3, 512)
 MAX_ATTR = 512
 ATT_CID = 4
 BDADDR_LE_PUBLIC, BDADDR_LE_RANDOM = 1, 2
@@ -82,7 +82,7 @@ class AttError(BleError):
 
 def parse_address(spec: str):
     """'AA:BB:CC:DD:EE:FF' or 'AA:BB:CC:DD:EE:FF/random' (or '/public').
-    Returns (address, 'public' or 'random').  Jade's own address is random."""
+    Returns (address, 'public' or 'random').  The device's own address is random."""
     addr, _, kind = spec.partition('/')
     kind = kind or 'public'
     parts = addr.split(':')

@@ -107,7 +107,7 @@ static void check_wallet_erase_pin(jade_process_t* process, const uint8_t* pin_e
     }
 }
 
-// Build a PIN-screen title naming the requesting interface, eg. "Unlock Jade (USB)"
+// Build a PIN-screen title naming the requesting interface, eg. "Unlock (USB)"
 static void make_pin_title(const jade_msg_source_t source, const char* base_title, char* title, const size_t title_len)
 {
     JADE_ASSERT(base_title);
@@ -273,7 +273,7 @@ static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_c
     SENSITIVE_PUSH(&holder, sizeof(holder));
 
     // Get the PIN and the holder's secret
-    const char* unlock_pin_msg = suppress_pin_change_confirmation ? "Enter Current PIN" : "Unlock Jade";
+    const char* unlock_pin_msg = suppress_pin_change_confirmation ? "Enter Current PIN" : "Unlock";
     char unlock_pin_title[40]; // sufficient
     make_pin_title(process->ctx.source, unlock_pin_msg, unlock_pin_title, sizeof(unlock_pin_title));
     if (!get_pin_get_holder(process, unlock_pin_title, pin, sizeof(pin), &holder)) {

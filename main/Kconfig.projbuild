@@ -1,11 +1,11 @@
-menu "Blockstream Jade"
+menu "Allodial Key"
 
     config DEBUG_MODE
         bool "Enable debug mode"
         default n
         help
             Enable debug mode.
-    menu "Advanced Jade debug options"
+    menu "Allodial Key advanced debug options"
         visible if DEBUG_MODE
         config DEBUG_UNATTENDED_CI
             bool "Build for unattended testing (workflows proceed without user intervention)"

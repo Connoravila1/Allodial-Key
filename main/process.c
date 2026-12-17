@@ -218,31 +218,27 @@ static RingbufHandle_t create_ringbuffer(const uint32_t ringsize)
     return xRingbufferCreateStatic(ringsize, RINGBUF_TYPE_NOSPLIT, buffer_storage, buffer_struct);
 }
 
-// Deduce and cache a serial name/number for the device based on mac-address  - eg: 'Jade ABCDEF'
+// Deduce and cache a serial name/number for the device based on mac-address  - eg: 'Allodial ABCDEF'
 static void deduce_jade_id(void)
 {
-    JADE_ASSERT(sizeof(jade_id) > 12);
+    JADE_ASSERT(sizeof(jade_id) > 15);
 
     char* hexout = NULL;
     JADE_WALLY_VERIFY(wally_hex_from_bytes(macid, 6, &hexout));
 
-    jade_id[0] = 'J';
-    jade_id[1] = 'a';
-    jade_id[2] = 'd';
-    jade_id[3] = 'e';
-    jade_id[4] = ' ';
-    jade_id[5] = safe_toupper(hexout[6]);
-    jade_id[6] = safe_toupper(hexout[7]);
-    jade_id[7] = safe_toupper(hexout[8]);
-    jade_id[8] = safe_toupper(hexout[9]);
-    jade_id[9] = safe_toupper(hexout[10]);
-    jade_id[10] = safe_toupper(hexout[11]);
-    jade_id[11] = '\0';
+    memcpy(jade_id, "Allodial ", 9);
+    jade_id[9] = safe_toupper(hexout[6]);
+    jade_id[10] = safe_toupper(hexout[7]);
+    jade_id[11] = safe_toupper(hexout[8]);
+    jade_id[12] = safe_toupper(hexout[9]);
+    jade_id[13] = safe_toupper(hexout[10]);
+    jade_id[14] = safe_toupper(hexout[11]);
+    jade_id[15] = '\0';
 
     JADE_WALLY_VERIFY(wally_free_string(hexout));
 }
 
-// Get the Jade's serial number - eg: 'Jade ABCDEF'
+// Get the device's serial number - eg: 'Allodial ABCDEF'
 const char* get_jade_id(void) { return jade_id; }
 
 bool jade_process_init(TaskHandle_t** serial_h, TaskHandle_t** ble_h, TaskHandle_t** qemu_tcp_h, TaskHandle_t** gui_h)

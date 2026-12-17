@@ -66,7 +66,7 @@ fi
 SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 JADE_PATH=$(realpath $SCRIPT_DIR/..)
 if [ ! -d "$JADE_PATH" ]; then
-    echo "Error: Jade directory not found at $JADE_PATH"
+    echo "Error: Firmware directory not found at $JADE_PATH"
     exit 1
 fi
 
@@ -124,7 +124,7 @@ if [ "$MODE" == "daemon" ]; then
     done
 
     echo "--------------------------------"
-    echo "Running Jade GUI (daemon mode)..."
+    echo "Running Allodial Key GUI (daemon mode)..."
     echo "--------------------------------"
     python $JADE_PATH/libjade/gui.py --device "tcp:$CBOR_SOCKET" --nvs-file "$NVS_FILE" --log-level "$LOG_LEVEL" "${BRIDGE_ARGS[@]}"
 else
@@ -133,7 +133,7 @@ else
         export DYLD_LIBRARY_PATH=$JADE_PATH/build_linux/libjade:$DYLD_LIBRARY_PATH
     fi
     echo "--------------------------------"
-    echo "Running Jade GUI (in-process mode)..."
+    echo "Running Allodial Key GUI (in-process mode)..."
     echo "--------------------------------"
     python $JADE_PATH/libjade/gui.py --nvs-file "$NVS_FILE" --log-level "$LOG_LEVEL" "${BRIDGE_ARGS[@]}"
 fi

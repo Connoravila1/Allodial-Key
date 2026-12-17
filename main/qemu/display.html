@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html>
   <head>
+    <title>Allodial Key</title>
     <style>
       #btnleft {
         position: absolute;
@@ -66,7 +67,7 @@
           }, false);
           const btnmiddle = document.getElementById("btnmiddle");
           btnmiddle.addEventListener('click', function() {
-              /* currently ignored by Jade */
+              /* currently ignored by the device */
               sc(ws, 2);
           }, false);
           const btnright = document.getElementById("btnright");
@@ -192,10 +193,10 @@
                       }
                       break;
                   default:
-                      console.log("Unrecognized messge from Jade");
+                      console.log("Unrecognized message from the device");
               }
           } else {
-              console.log("Unrecognized messge from Jade");
+              console.log("Unrecognized message from the device");
           }
       });
 })();

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Build the Jade firmware into a shared library for in-process debugging
+# Build the Allodial Key firmware into a shared library for in-process debugging
 #
 # ./libjade/make_libjade.sh [Debug|Release|RelWithDebInfo|MinSizeRel|Sanitize] [--log] [--camera] [--no-ci] [--coverage] [--display v1|v2]
 #
