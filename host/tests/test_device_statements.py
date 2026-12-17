@@ -182,7 +182,7 @@ class DeviceStatements(unittest.TestCase):
         t = time.monotonic()
         anchor, _ = self.dev.chain(CTX, 0, 9, P.CHAIN_LENGTH_MAX)
         took = time.monotonic() - t
-        print(f'\nchain of {P.CHAIN_LENGTH_MAX} on the emulator, whole request incl. both signatures: {took:.2f} s')
+        print(f'\nchain of {P.CHAIN_LENGTH_MAX} on the device, whole request incl. both signatures: {took:.2f} s')
         self.assertEqual(anchor, P.chain_anchor(P.chain_seed(everyday, 9), P.CHAIN_LENGTH_MAX))
         self.assertLess(took, 20)
 
