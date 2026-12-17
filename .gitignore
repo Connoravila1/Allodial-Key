@@ -15,5 +15,4 @@ managed_components/
 .DS_Store
 dist/
 jade_client.egg-info/
-docs/_build/
 **/nvs_flash.bin
