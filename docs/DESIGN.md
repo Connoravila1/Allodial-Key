@@ -77,9 +77,9 @@ m / P' / w'                                wallet w
 
 - **P'**: a purpose number of our own, so the tree never meets a Bitcoin
   wallet's even on a shared seed.  There is no registry, only BIP-43's
-  convention that the purpose equals a BIP number.  Provisionally
-  **P = 75698983**, "KEYS" in ASCII decimal, the same trick as BIP85's
-  83696968 ("SEED").  It can change until anything real depends on it.
+  convention that the purpose equals a BIP number.  **P = 75698983**,
+  "KEYS" in ASCII decimal, the same trick as BIP85's 83696968 ("SEED").
+  Final (17 December 2026).
 - **w'**: wallets from 0 to 2^31-1.  Hardened, so nothing in one wallet says
   anything about another.
 - **c0..c3** come from the context name: `h = TH("authority/v0/context",
@@ -327,8 +327,6 @@ Each with why it is open and the next step:
 
 - **Names.**  "Wallet" and "address" are Bitcoin's words and fit this project
   only loosely (Connor, 15 Dec).  Kept for clarity until better ones come.
-- **Purpose number P.**  Provisionally 75698983.  Final once the project has
-  a name.
 - **Shared or separate seed from a Bitcoin wallet.**  The purpose number keeps
   the trees apart either way.  Connor's call; nothing depends on it.
 - **Everyday signing once the curve is cut off.**  Until then everyday keys
