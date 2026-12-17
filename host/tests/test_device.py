@@ -141,13 +141,35 @@ class DeviceTests(unittest.TestCase):
         self.assertNotEqual(K.owner_pubkey_from_watchonly(cc0, pk0, 'bank.example'), k1)
 
     def test_everyday_matches_reference(self):
-        for w, g in [(0, 0), (0, 1), (2, 5), (MAXI, MAXI)]:
+        for w, g in [(0, 0), (0, 1), (2, 5), (MAXI, 1023)]:
             with self.subTest(wallet=w, generation=g):
                 cc, k = self.dev.get_everyday(g, w)
                 self.assertEqual((cc, k), K.everyday_branch(SEED, w, g))
                 ek = K.everyday_seckey_from_branch(cc, k, 'bank.example')
                 self.assertEqual(xonly_pubkey(ek), K.everyday_pubkey(SEED, w, g, 'bank.example'))
                 self.assertNotEqual(xonly_pubkey(ek), K.owner_pubkey(SEED, w, 'bank.example'))
+
+    def test_generations_above_1023_refused(self):
+        """Counters stay far below any ceiling a recognizer could be driven to (docs/PROTOCOL.md section 5)."""
+        hc = ae_host_commit(os.urandom(32))
+        for g in (1024, 2**31 - 1):
+            self.rpc_error('authority_get_everyday', {'generation': g}, BAD_PARAMETERS)
+            self.rpc_error('authority_replace', {'context': 'a', 'generation': g, 'ae_host_commitment': hc},
+                           BAD_PARAMETERS)
+            self.rpc_error('authority_signup', {'context': 'a', 'generation': g, 'challenge': bytes(16),
+                                                'ae_host_commitment': hc}, BAD_PARAMETERS)
+            self.rpc_error('authority_chain', {'context': 'a', 'generation': g, 'series': 1, 'length': 3,
+                                               'ae_host_commitment': hc}, BAD_PARAMETERS)
+        for field, value in (('sequence', 2**20 + 1), ('sequence', 2**63 - 1)):
+            self.rpc_error('authority_contact', {'context': 'a', 'address': 'me@x', field: value,
+                                                 'ae_host_commitment': hc}, BAD_PARAMETERS)
+        for series in (2**20 + 1, 2**63 - 1):
+            self.rpc_error('authority_chain', {'context': 'a', 'generation': 0, 'series': series, 'length': 3,
+                                               'ae_host_commitment': hc}, BAD_PARAMETERS)
+        for length in (0, 10001, 2**32):
+            self.rpc_error('authority_chain', {'context': 'a', 'generation': 0, 'series': 1, 'length': length,
+                                               'ae_host_commitment': hc}, BAD_PARAMETERS)
+        self.dev.get_everyday(1023)          # the most is still given
 
     # -- owner signatures --------------------------------------------------
 
@@ -187,7 +209,7 @@ class DeviceTests(unittest.TestCase):
     # -- surviving a leak ------------------------------------------------------
 
     def test_replace_exact(self):
-        for w, g in [(0, 1), (4, 2), (0, MAXI)]:
+        for w, g in [(0, 1), (4, 2), (0, 1023)]:
             with self.subTest(wallet=w, generation=g):
                 ctx = 'bank.example'
                 new = K.everyday_pubkey(SEED, w, g, ctx)
@@ -199,7 +221,7 @@ class DeviceTests(unittest.TestCase):
                 self.assertEqual(reply['everyday_pubkey'], new)
                 opk, hpk = K.owner_pubkey(SEED, w, ctx), K.owner_hash_key(SEED, w, ctx).public
                 self.assertTrue(verify_owner_replace(opk, hpk, ctx, g, new, *sig))
-                self.assertFalse(verify_owner_replace(opk, hpk, ctx, g + 1 if g < MAXI else 0, new, *sig))
+                self.assertFalse(verify_owner_replace(opk, hpk, ctx, g + 1 if g < 1023 else 0, new, *sig))
 
     def test_leak_story(self):
         """A computer gets generation 0, signs day to day, leaks; the device
@@ -629,20 +651,38 @@ class MultiHolderTests(HolderBase):
                 self.assertEqual(self.attempts(), 3)
         self.assert_unlocks_with_right_keys(self.holder2)
 
-    def test_add_with_wrong_pin_refused(self):
+    def test_add_with_wrong_pin_counts_attempts(self):
+        """The PIN asked for again when adding a holder costs the same shared attempts an unlock does."""
         self.assert_unlocks_with_right_keys()
         self.dev.call('debug_set_pin', {'pin': 54321})
-        for _ in range(5):  # as often as you like: no attempt is counted and nothing is added
+        for left in (2, 1):
             with self.assertRaises(DeviceError) as cm:
                 self.dev.add_holder(self.holder2)
             self.assertEqual(cm.exception.code, BAD_PARAMETERS)
             self.assertIn('PIN', cm.exception.message)
-        self.assertEqual(self.holder2.ids(), [])
-        self.assertEqual(len(self.dev.list_holders()), 1)
-        self.assertEqual(self.attempts(), 3)
+            self.assertEqual(self.attempts(), left)
+            self.assertEqual(self.holder2.ids(), [])
+            self.assertEqual(len(self.dev.list_holders()), 1)
         self.dev.call('debug_set_pin', {'pin': DEBUG_PIN})
-        self.dev.add_holder(self.holder2)  # the right PIN works, still unlocked
+        self.dev.add_holder(self.holder2)  # the right PIN works, still unlocked, and restores the count
         self.assertEqual(len(self.dev.list_holders()), 2)
+        self.assertEqual(self.attempts(), 3)
+
+    def test_add_with_wrong_pin_wipes_at_zero(self):
+        self.assert_unlocks_with_right_keys()
+        self.dev.call('debug_set_pin', {'pin': 54321})
+        for _ in range(2):
+            with self.assertRaises(DeviceError):
+                self.dev.add_holder(self.holder2)
+        self.assertTrue(self.dev.version_info()['JADE_HAS_PIN'])
+        with self.assertRaises(DeviceError) as cm:  # the last attempt: wiped, as an unlock's is
+            self.dev.add_holder(self.holder2)
+        self.assertEqual(cm.exception.code, BAD_PARAMETERS)
+        self.assertFalse(self.dev.version_info()['JADE_HAS_PIN'])
+        self.assertEqual(self.holder2.ids(), [])
+        with self.assertRaises(DeviceError) as cm:  # and locked: nothing left to use
+            self.dev.call('authority_get_pubkey', {'context': 'a'})
+        self.assertEqual(cm.exception.code, HW_LOCKED)
 
     def test_add_needs_the_host_to_confirm(self):
         self.assert_unlocks_with_right_keys()

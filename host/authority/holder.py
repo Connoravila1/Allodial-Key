@@ -54,6 +54,25 @@ class Holder:
         """(new everyday key, sig, hash_sig)"""
         raise NotImplementedError
 
+    # The statements of the protocol.  Here, from the holder's own keys; DeviceHolder has the device
+    # compose and show them itself, so the host cannot name a key in one.
+    def _signup_signed(self, context: str, challenge: bytes):
+        """(owner key, hash-based owner key, everyday key, sig, hash_sig) for an account at this generation"""
+        everyday = xonly_pubkey(self._everyday_seckey(context))
+        owner, hash_owner = self._owner_keys(context)
+        sig, hsig = self._owner_sign(context, P.signup_statement(everyday, hash_owner, self.generation, challenge))
+        return owner, hash_owner, everyday, sig, hsig
+
+    def _chain_signed(self, context: str, series: int, length: int):
+        """(anchor, sig, hash_sig)"""
+        anchor = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
+        sig, hsig = self._owner_sign(context, P.chain_statement(self.generation, series, anchor, length))
+        return anchor, sig, hsig
+
+    def _contact_signed(self, context: str, address: str, sequence: int):
+        """(sig, hash_sig)"""
+        return self._owner_sign(context, P.contact_statement(address, sequence))
+
     def _everyday_branch(self):
         """(chain code, private key) of the current generation"""
         raise NotImplementedError
@@ -81,10 +100,9 @@ class Holder:
     def signup(self, info, expect: str) -> dict:
         context = self._check_context(info, expect)
         challenge = self._challenge(info)
-        everyday = xonly_pubkey(self._everyday_seckey(context))
-        owner, hash_owner = self._owner_keys(context)
-        statement = P.signup_statement(everyday, hash_owner, self.generation, challenge)
-        sig, hsig = self._owner_sign(context, statement)
+        if not 0 <= self.generation <= P.SIGNUP_GENERATION_MAX:
+            raise HolderError(f'a sign-up needs a generation below {P.SIGNUP_GENERATION_MAX + 1}')
+        owner, hash_owner, everyday, sig, hsig = self._signup_signed(context, challenge)
         return {'owner': owner.hex(), 'hash_owner': hash_owner.hex(), 'everyday': everyday.hex(),
                 'generation': self.generation, 'challenge': challenge.hex(), 'sig': sig.hex(),
                 'hash_sig': hsig.hex()}
@@ -98,6 +116,8 @@ class Holder:
 
     def replace(self, info, expect: str, new_generation: int) -> dict:
         context = self._check_context(info, expect)
+        if not 0 <= new_generation <= P.GENERATION_MAX:
+            raise HolderError(f'the device signs generations up to {P.GENERATION_MAX}')
         new, sig, hsig = self._owner_replace(context, new_generation)
         body = {'owner': self._owner_pubkey(context).hex(), 'generation': new_generation, 'everyday': new.hex(),
                 'sig': sig.hex(), 'hash_sig': hsig.hex()}
@@ -112,14 +132,17 @@ class Holder:
 
     def set_contact(self, info, expect: str, address: str, sequence: int) -> dict:
         context = self._check_context(info, expect)
-        sig, hsig = self._owner_sign(context, P.contact_statement(address, sequence))
+        if not 0 <= sequence <= P.DEVICE_SEQUENCE_MAX:
+            raise HolderError(f'the device signs sequences up to {P.DEVICE_SEQUENCE_MAX}')
+        sig, hsig = self._contact_signed(context, address, sequence)
         return {'owner': self._owner_pubkey(context).hex(), 'address': address, 'sequence': sequence,
                 'sig': sig.hex(), 'hash_sig': hsig.hex()}
 
     def register_chain(self, info, expect: str, series: int, length: int) -> dict:
         context = self._check_context(info, expect)
-        anchor = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
-        sig, hsig = self._owner_sign(context, P.chain_statement(self.generation, series, anchor, length))
+        if not 0 <= series <= P.DEVICE_SEQUENCE_MAX:
+            raise HolderError(f'the device signs series up to {P.DEVICE_SEQUENCE_MAX}')
+        anchor, sig, hsig = self._chain_signed(context, series, length)
         self.chains[context] = {'series': series, 'generation': self.generation, 'position': length}
         return {'owner': self._owner_pubkey(context).hex(), 'generation': self.generation, 'series': series,
                 'anchor': anchor.hex(), 'length': length, 'sig': sig.hex(), 'hash_sig': hsig.hex()}
@@ -212,8 +235,32 @@ class DeviceHolder(Holder):
         return self._owner_keys(context)[0]
 
     def _owner_sign(self, context, statement):
-        pk, hpk = self._owner_keys(context)
-        s = self.device.sign(context, statement, self.wallet, expect_pubkey=pk, expect_hash_pubkey=hpk)
+        raise HolderError('the device signs a statement of the protocol only through its own request')
+
+    def _expect(self, context):
+        """(owner key, hash-based owner key or None) as far as known without asking the device"""
+        return self._owner_pubkey(context), self._keys.get(context, (None, None))[1]
+
+    def _signup_signed(self, context, challenge):
+        pk, hpk = self._expect(context)
+        r = self.device.signup(context, self.generation, challenge, self.wallet, expect_pubkey=pk,
+                               expect_hash_pubkey=hpk)
+        if r.everyday != xonly_pubkey(self._everyday_seckey(context)):
+            raise HolderError('the device\'s everyday key is not the one of the branch it gave this computer')
+        return r.owner, r.hash_owner, r.everyday, r.signature.sig, r.signature.hash_sig
+
+    def _chain_signed(self, context, series, length):
+        pk, hpk = self._expect(context)
+        mine = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
+        anchor, s = self.device.chain(context, self.generation, series, length, self.wallet, expect_pubkey=pk,
+                                      expect_hash_pubkey=hpk)
+        if anchor != mine:
+            raise HolderError('the device\'s chain anchor is not the one this computer derives')
+        return anchor, s.sig, s.hash_sig
+
+    def _contact_signed(self, context, address, sequence):
+        pk, hpk = self._expect(context)
+        s = self.device.contact(context, address, sequence, self.wallet, expect_pubkey=pk, expect_hash_pubkey=hpk)
         return s.sig, s.hash_sig
 
     def _owner_replace(self, context, generation):

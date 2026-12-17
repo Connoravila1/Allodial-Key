@@ -321,7 +321,7 @@ class RecScenario:
         body = holder.signin(info, exp)
         self.clock[0] += P.CHALLENGE_TTL + 1
         self.attempt('signin', body, 'expired challenge')
-        body = holder.replace(rec.info(), exp, holder.generation + rng.choice([1, 2, 100]))
+        body = holder.replace(rec.info(), exp, holder.generation + rng.choice([1, 2, P.REPLACE_STEP]))
         self.fuzz_body('replace', body)
         self.commit('replace', body)
         self.attempt('signin-chain', {'owner': body['owner'], 'value': '00' * 32}, 'chain after replace')
@@ -416,7 +416,7 @@ def target_protocol(rng, seconds, fnd):
             kind = rng.choice(['signup', 'signin', 'contact', 'chain'])
             b32 = lambda: rng.choice([bytes(32), b'\xff' * 32, rng.randbytes(32)])      # noqa: E731
             if kind == 'signup':
-                a, hk, g, c = b32(), b32(), rand_int(rng, imax), rng.randbytes(16)
+                a, hk, g, c = b32(), b32(), rand_int(rng, P.SIGNUP_GENERATION_MAX), rng.randbytes(16)
                 tup, text = ('signup', a.hex(), hk.hex(), g, c.hex()), P.signup_statement(a, hk, g, c)
             elif kind == 'signin':
                 c = rng.randbytes(16)

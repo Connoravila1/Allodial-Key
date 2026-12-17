@@ -16,13 +16,20 @@ freely until something real depends on it.
 3. **Every owner action is a statement a person reads.**  The device shows
    the exact text before signing; the recognizer rebuilds the same text and
    checks the signature against it.  Nothing is signed that was not shown.
-   The one exception is the replacement, whose fields the device shows
-   (DESIGN.md section 7).
+   A statement that names a key (sign-up) or a value derived from one (a
+   chain's anchor) is composed by the device itself from keys it derives, so
+   the holder's computer cannot put a key of its own in it, and the device
+   signs no free text that begins like a statement (section 2).  The
+   replacement is the one statement that is not text: the device shows its
+   fields (DESIGN.md section 7).
 4. **Owner actions need both owner signatures,** BIP340 and hash-based, over
    the same hash, always.  Everyday actions need one everyday signature, until
    the recognizer's curve cutoff (section 6).
 5. **Nothing is replayable.**  Sign-up and sign-in answer a fresh challenge;
    everything else carries a number that must grow.
+6. **No number can be driven to its ceiling.**  Each counter may grow only a
+   little at a time (sections 3 and 5), so whoever can sign once cannot push
+   it so far that the next owner action is refused for good.
 
 
 ## 2. Names and values
@@ -40,25 +47,36 @@ freely until something real depends on it.
 - **Statement:** a message by the message rules (printable ASCII, 1 to 512
   characters, no space at either end, no two together), signed as
   `TH("authority/v0/message", len(context) || context || statement)`.
+- **Statements the protocol defines** begin with `sign up `, `sign in `,
+  `contact ` or `chain `.  The device signs a statement only through its own
+  request for it (sections 3 and 5), and refuses any other message that begins
+  with one of these (or is exactly one of these words).
 - Hex is lowercase.  Numbers are decimal, without leading zeros.
 
 
 ## 3. Sign-up
 
 1. The recognizer sends its context and a challenge.
-2. The holder's computer builds the statement
+2. The holder's computer gives the device the context, the generation and the
+   challenge (`authority_signup`).  The device derives the everyday key for
+   that generation and context, and its own hash-based owner key, composes
+   the statement
 
    `sign up everyday <everyday key> hash <hash-based owner key> generation <g> challenge <challenge>`
 
-   and has the device sign it with the owner key for that context: the two
-   owner signatures, plus the owner key pair.  The device shows the context
-   and the statement.  The hash-based owner key is named in the statement so
-   that the curve signature binds it: otherwise whoever relays the sign-up
-   could keep the curve signature and attach a hash key of their own, and
-   own the account once the curve is cut off.
-3. The recognizer checks the challenge, that no account exists for this
-   owner key, and both signatures.  It stores the owner key pair, the
-   everyday key and its generation.
+   and signs it with the owner key for that context: the two owner signatures,
+   plus the owner key pair.  It shows "Create an account at <context>", the
+   wallet if not the first, "Everyday key generation #g" and the challenge.
+   The computer rebuilds the statement from the keys the device reports and
+   checks that it is what the device signed, and that the everyday key is the
+   one it holds.  The hash-based owner key is named in the statement so that
+   the curve signature binds it: otherwise whoever relays the sign-up could
+   keep the curve signature and attach a hash key of their own, and own the
+   account once the curve is cut off.  Because the device derives both keys,
+   the computer cannot name any other either.
+3. The recognizer checks the challenge, that the generation is below 1024,
+   that no account exists for this owner key, and both signatures.  It stores
+   the owner key pair, the everyday key and its generation.
 
 That is the whole account.  The everyday key is bound by the owner's
 signatures from the start, so the record proves itself to anyone who reads
@@ -85,22 +103,37 @@ All owner actions; each needs the device.
 
 - **Replace the everyday key.**  The device signs the replacement (DESIGN.md
   section 6) for generation `g` and the new everyday key.  The recognizer
-  accepts only `g` greater than the stored generation, so an old replacement
-  replayed changes nothing.  The old everyday key stops working at once.
+  accepts only `g` greater than the stored generation and at most 16 more, so
+  an old replacement replayed changes nothing and no replacement can jump to
+  the top of the range.  The old everyday key stops working at once.  **A site
+  must end the sessions it started with the old key**: a session records the
+  everyday generation it was begun with, and is ended once the record's
+  generation is greater (the reference site, `web.py`, does this on each
+  request).
 - **Contact address.**  The statement
 
   `contact <address> sequence <n>`
 
   sets where the recognizer may send notices (an email address, say), or
   `contact none sequence <n>` to remove it.  Accepted only if `n` is greater
-  than the stored sequence.  Owner-signed, so a leaked everyday key cannot
-  redirect notices away from you.
+  than the stored sequence and at most 1024 more.  Owner-signed, so a leaked
+  everyday key cannot redirect notices away from you.  The device composes it
+  from the address and the number (`authority_contact`) and shows "Set contact
+  address at <context> to <address>" (or "Remove contact address") and
+  "Sequence #n".
 - **Register a hash chain** (section 6):
 
   `chain generation <g> series <s> anchor <anchor> length <n>`
 
   accepted only if `g` is the current generation and `s` is greater than the
-  stored series.
+  stored series (0 if none) and at most 1024 more.  The device derives the
+  chain from the everyday key it holds, computes the anchor and composes the
+  statement (`authority_chain`), showing "Register a sign-in chain at
+  <context>", the series, the length and the generation.
+
+The device itself signs no generation above 1023 and no sequence or series
+above 2^20, and no chain longer than 10,000; the reference recognizer bounds
+the length the same way.
 
 
 ## 6. The curve cutoff and hash-chain sign-in
@@ -119,7 +152,9 @@ computer derives, from the everyday private key `k` for the context,
     x_0 = TH("authority/v0/chain/seed", k || be32(s))
     x_i = TH("authority/v0/chain", be32(i) || x_(i-1))      for i = 1 .. n
 
-and registers the anchor `x_n` with an owner statement (section 5).  The
+and registers the anchor `x_n` with an owner statement (section 5), which the
+device composes from the same derivation, so the anchor is the one for the
+everyday key it holds.  The
 recognizer stores the anchor as the current value, at position `n`.  To sign
 in, the computer sends the value one position lower; the recognizer hashes it
 once at that position, compares with the current value, and on a match
@@ -183,25 +218,54 @@ it to the provider, except that the provider is your own computer.
 
 1. The site's page links to `http://127.0.0.1:47110/authorize` with the
    context, a fresh challenge, the action (`signin`, `signup` or `contact`,
-   with its address and sequence) and a return URL.  The site ties that
-   challenge to a short-lived cookie in this browser.
+   with its address and sequence) and a return URL, which is exactly
+
+   `https://<context>/authority/v0/return/<action>`
+
+   (`http` only when the context is a loopback host, `127.0.0.1` or
+   `localhost`), with no query and no fragment.  The site ties that challenge
+   to a short-lived cookie in this browser.
 2. The local app shows, in words, what is asked ("shop.example wants you to
    sign in") with Approve and Deny.  The link alone never signs.
 3. On Approve the app signs for exactly that request and answers with a form
    that posts the body to the return URL.  It posts nowhere else: the return
-   URL's host (and port, if any) must equal the context, over https except
-   on the computer itself.  A page on evil.example can only ever obtain
-   signatures for evil.example, so there is nothing to phish.
+   URL must be exactly the one above for the context and the action, over
+   https except on the computer itself, so a signed answer is never posted to
+   another path of the site (a page that stores or shows what it is sent) or
+   to another site.  A page on evil.example can only ever obtain signatures
+   for evil.example, so there is nothing to phish.  A site serves the same
+   address (`/authority/v0/return/signin`, `.../signup`, `.../contact`).
 4. The site stores the posted body under a single-use token and redirects to
    its own page, which acts only if the challenge was tied to this browser's
    cookie.  Someone else's signed answer pushed into your browser therefore
    cannot sign you in to their account.
+
+A site that holds sessions should set its cookies so that no other origin can
+plant them: over https, with the `__Host-` prefix and `Secure; Path=/` and no
+`Domain` (the reference site, `web.py`, does so for its session and
+pre-sign-in cookies).  Over a loopback `http` address, for local demos only,
+the plain names are used and `Secure` is left off, because a browser does not
+accept `__Host-` cookies there.
 
 The local app must refuse to be driven by other sites: it signs only on a
 POST from its own approval page carrying a single-use nonce that page was
 given, checks the Host header (DNS rebinding) and the Origin and
 Sec-Fetch-Site headers, and forbids framing.  The context is the site's host
 as the browser sees it, and a site serves over https.
+
+**The fixed local port.**  The app listens on a fixed port, `127.0.0.1:47110`,
+which is what stands in for the person's own program when a site links to it.
+On a computer shared with someone else, another local user can run a program
+on that port first, or when the real app is not running, and it will receive
+the sign-in links the browser follows: it sees what is asked (the context, the
+challenge, the action) and can show an Approve page of its own.  What it
+cannot do is sign: the keys stay with the device or the app that holds them,
+and an answer is only ever posted to the site's own return address.  It can
+refuse service, or show a person a request that was not made, so on a shared
+computer the app should be started by the person, from a session of their own,
+before they use a site that needs it, and a different port or a socket
+reachable only by that user is the better arrangement.  Version 0 does not
+provide one.
 
 
 ## 10. What the protocol does not promise

@@ -2,7 +2,7 @@
 
 How one seed phrase turns into every key a person uses, who holds which
 part, and what still works when a part is lost.  Everything described is
-built (branch `key-tree`).
+built (branches `key-tree` and `review-fixes`).
 
 Decided (Connor, 15 Dec 2026):
 
@@ -156,10 +156,34 @@ the new everyday key itself, so a host cannot slip in a key of its own.
 | `authority_get_pubkey {wallet, context}` | the context | owner key pair |
 | `authority_sign {wallet, context, message, ae_host_commitment}` | context, full message on as many pages as needed, ID | commitments, then both signatures |
 | `authority_replace {wallet, context, generation, ae_host_commitment}` | context, generation, ID | new everyday key, commitments, then both signatures |
+| `authority_signup {wallet, context, generation, challenge, ae_host_commitment}` | "Create an account at" the context, "Everyday key generation #g", the challenge, ID | the everyday key and hash-based owner key it used, commitments, then both signatures |
+| `authority_chain {wallet, context, generation, series, length, ae_host_commitment}` | "Register a sign-in chain at" the context, series, length, generation, ID | the anchor it computed, commitments, then both signatures |
+| `authority_contact {wallet, context, address, sequence, ae_host_commitment}` | "Set contact address at" the context, the address, "Sequence #n" (or "Remove contact address"), ID | commitments, then both signatures |
 
 - Messages: 1 to 512 printable ASCII characters, no space at either end, no
   two together; signed hash `TH("authority/v0/message", len(context) ||
   context || message)`.
+- **The device builds the statements that name keys.**  A sign-up statement
+  names the account's everyday key and hash-based owner key, and a chain
+  statement names an anchor.  `authority_signup` and `authority_chain` derive
+  those themselves (the everyday key for the generation and context, the hash
+  key, the chain from the everyday key as docs/PROTOCOL.md section 6 gives it),
+  compose the statement the recognizer expects and sign it; `authority_contact`
+  composes the contact statement from an address and a number.  The host
+  cannot put a key of its own in any of them.  `authority_sign` refuses any
+  message that begins with `sign up `, `sign in `, `contact ` or `chain ` (or is
+  one of those words), which closes the free-text way round.  The host
+  rebuilds each statement from what the device reports and checks it hashes to
+  what was signed.
+- **Counters stay low.**  The device signs no generation above 1023 (also for
+  `authority_get_everyday` and `authority_replace`) and no sequence or series
+  above 2^20, so none can be pushed to a ceiling.  It shows each in words
+  ("generation #g", "Sequence #n", "Series #s").  A chain is at most 10,000
+  steps; the anchor is 10,000 SHA-256 hashes of two blocks each, which the
+  emulator does in a few milliseconds.  It has not been timed on the board
+  (nothing was flashed for this change): the hash-based signature, which
+  does a few times as many hashes, takes 0.79 s there on two cores, so the
+  anchor is an estimate of about a second or less on one.
 - The device chooses every line break and never breaks next to a space, so
   every space is visible; text it cannot show that way is refused.
 - Anti-exfil (Connor's standard, BIP340 part) on every owner signature, so a
@@ -170,6 +194,15 @@ the new everyday key itself, so a host cannot slip in a key of its own.
   signature and the number of parts of the hash-based one, then
   `authority_hash_signature {part}` for each part in order (2 KB each, since
   a reply is at most 3 KB).
+- **An exchange belongs to the source that began it.**  The signature
+  exchange (`authority_signature`, `authority_hash_signature`) and the holder
+  exchange (`authority_holder`, in unlock and in adding a holder) wait for the
+  next message from the source that sent the request.  A message from another
+  source (the camera while USB has the exchange, say) is answered with an error
+  and the exchange goes on: it is not ended, and no PIN attempt is counted.
+- Adding a holder asks for the PIN again, and counts it as an unlock does: an
+  attempt is used before the check and restored if the PIN is right, and the
+  last wrong one erases the device.
 - `wallet` is optional (default 0).  Malformed input is refused, never
   crashes the device.
 

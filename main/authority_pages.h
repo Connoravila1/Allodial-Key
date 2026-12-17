@@ -26,17 +26,26 @@ typedef enum {
     AUTH_REQ_REPLACE, // owner signature replacing the everyday key for context with generation g
     AUTH_REQ_WATCHONLY, // the wallet's watch-only key
     AUTH_REQ_EVERYDAY, // the wallet's everyday branch for generation g
+    AUTH_REQ_SIGNUP, // owner signature creating an account at context, with the everyday key of generation g
+    AUTH_REQ_CHAIN, // owner signature registering a sign-in chain at context
+    AUTH_REQ_CONTACT, // owner signature setting or removing the contact address at context
 } auth_req_kind_t;
 
 typedef struct {
     auth_req_kind_t kind;
     uint32_t wallet;
-    uint32_t generation; // REPLACE, EVERYDAY
-    const char* context; // SHARE_KEY, SIGN, REPLACE
+    uint32_t generation; // REPLACE, EVERYDAY, SIGNUP, CHAIN
+    const char* context; // SHARE_KEY, SIGN, REPLACE, SIGNUP, CHAIN, CONTACT
     size_t context_len;
     const char* message; // SIGN
     size_t message_len;
-    const uint8_t* hash; // SIGN, REPLACE: the signed hash; its first 8 hex digits are shown (NULL: zeros)
+    const uint8_t* hash; // SIGN, REPLACE, SIGNUP, CHAIN, CONTACT: the signed hash; its first 8 hex digits are shown (NULL: zeros)
+    const uint8_t* challenge; // SIGNUP: AUTH_CHALLENGE_LEN bytes, shown in full
+    uint32_t series; // CHAIN
+    uint32_t length; // CHAIN
+    uint32_t sequence; // CONTACT
+    const char* address; // CONTACT: NULL removes the contact address
+    size_t address_len;
 } auth_request_t;
 
 // Number of pages, 0 if any page cannot be shown in full (the device then refuses)

@@ -183,6 +183,35 @@ static void walk(walk_t* w, const auth_request_t* r)
         emit(w, "Replace Key", "New everyday key,\ngeneration:\n#%u", (unsigned)r->generation);
         emit(w, "Confirm", "Replace the key?\nID %s", id);
         return;
+    case AUTH_REQ_SIGNUP: {
+        char chal[2 * AUTH_CHALLENGE_LEN + 1] = "";
+        for (size_t i = 0; r->challenge && i < AUTH_CHALLENGE_LEN; ++i) {
+            snprintf(chal + 2 * i, 3, "%02x", r->challenge[i]);
+        }
+        emit_value(w, "Sign Up", "Create an account at", r->context, r->context_len);
+        emit_wallet(w, "Sign Up", r->wallet);
+        emit(w, "Sign Up", "Everyday key\ngeneration #%u", (unsigned)r->generation);
+        emit_value(w, "Challenge", "Challenge", chal, strlen(chal));
+        emit(w, "Confirm", "Create the account?\nID %s", id);
+        return;
+    }
+    case AUTH_REQ_CHAIN:
+        emit_value(w, "Sign-in Chain", "Register a sign-in chain at", r->context, r->context_len);
+        emit_wallet(w, "Sign-in Chain", r->wallet);
+        emit(w, "Sign-in Chain", "Series #%u,\nlength %u,\neveryday key\ngeneration #%u", (unsigned)r->series,
+            (unsigned)r->length, (unsigned)r->generation);
+        emit(w, "Confirm", "Register the chain?\nID %s", id);
+        return;
+    case AUTH_REQ_CONTACT:
+        emit_value(w, "Contact", r->address ? "Set contact address at" : "Remove contact address at", r->context,
+            r->context_len);
+        emit_wallet(w, "Contact", r->wallet);
+        if (r->address) {
+            emit_value(w, "Contact", "Address", r->address, r->address_len);
+        }
+        emit(w, "Contact", "Sequence #%u", (unsigned)r->sequence);
+        emit(w, "Confirm", "%s?\nID %s", r->address ? "Set the address" : "Remove the address", id);
+        return;
     case AUTH_REQ_WATCHONLY:
         emit(w, "Watch-only", "Share the watch-only\nkey of wallet\n#%u?", (unsigned)r->wallet);
         emit(w, "Confirm", "It can make your\naddresses but\ncannot sign.\nShare it?");
@@ -206,7 +235,12 @@ static bool request_ok(const auth_request_t* r)
         return r->context && r->message;
     case AUTH_REQ_SHARE_KEY:
     case AUTH_REQ_REPLACE:
+    case AUTH_REQ_CHAIN:
         return r->context != NULL;
+    case AUTH_REQ_SIGNUP:
+        return r->context && r->challenge;
+    case AUTH_REQ_CONTACT:
+        return r->context && (!r->address || r->address_len);
     case AUTH_REQ_WATCHONLY:
     case AUTH_REQ_EVERYDAY:
         return true;

@@ -473,8 +473,8 @@ cleanup:
 }
 
 // Add a holder (the wallet is unlocked, so the wallet key is in memory): the user confirms,
-// and enters the PIN, which is checked against the one that unlocked the wallet without
-// counting an attempt.  The new secret is recorded only once the host has stored it.
+// and enters the PIN, which is checked against the one that unlocked the wallet, counted as
+// an unlock's attempts are.  The new secret is recorded only once the host has stored it.
 void authority_add_holder_process(void* process_ptr)
 {
     jade_process_t* process = process_ptr;
@@ -512,8 +512,9 @@ void authority_add_holder_process(void* process_ptr)
     if (!enter_pin(process, pin_title, pin, sizeof(pin))) {
         goto cleanup;
     }
-    if (!keychain_pin_matches(pin, sizeof(pin))) {
-        // Not the PIN the wallet was unlocked with: nothing changes, and no attempt is counted
+    if (!keychain_pin_check_counted(pin, sizeof(pin))) {
+        // Not the PIN the wallet was unlocked with: nothing changes, and the attempt is counted
+        // as an unlock's is (the last one wipes the device)
         jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Wrong PIN");
         await_error("Incorrect PIN!");
         goto cleanup;

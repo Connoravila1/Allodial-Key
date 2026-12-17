@@ -72,7 +72,7 @@ def _value_pages(title: str, head: str, value: str) -> List[Tuple[str, str]]:
             return pages
 
 
-SHARE_KEY, SIGN, REPLACE, WATCHONLY, EVERYDAY = range(5)
+SHARE_KEY, SIGN, REPLACE, WATCHONLY, EVERYDAY, SIGNUP, CHAIN, CONTACT = range(8)
 
 
 def _wallet(wallet: int, title: str):
@@ -80,9 +80,10 @@ def _wallet(wallet: int, title: str):
 
 
 def pages(kind: int, wallet: int = 0, generation: int = 0, context: str = None, message: str = None,
-          hash32: bytes = None) -> Optional[List[Tuple[str, str]]]:
+          hash32: bytes = None, challenge: bytes = None, series: int = 0, length: int = 0, sequence: int = 0,
+          address: str = None) -> Optional[List[Tuple[str, str]]]:
     """The pages the device shows for a request, or None if it would refuse
-    to show them (main/authority_pages.c, walk())."""
+    to show them (main/authority_pages.c, walk()).  `address` None removes the contact address."""
     ident = hash32[:4].hex() if hash32 else '00000000'
     try:
         if kind == SHARE_KEY:
@@ -95,6 +96,22 @@ def pages(kind: int, wallet: int = 0, generation: int = 0, context: str = None, 
             out = _value_pages('Replace Key', 'Replace for', context) + _wallet(wallet, 'Replace Key') \
                 + [('Replace Key', f'New everyday key,\ngeneration:\n#{generation}'),
                    ('Confirm', f'Replace the key?\nID {ident}')]
+        elif kind == SIGNUP:
+            out = _value_pages('Sign Up', 'Create an account at', context) + _wallet(wallet, 'Sign Up') \
+                + [('Sign Up', f'Everyday key\ngeneration #{generation}')] \
+                + _value_pages('Challenge', 'Challenge', challenge.hex() if challenge else '') \
+                + [('Confirm', f'Create the account?\nID {ident}')]
+        elif kind == CHAIN:
+            out = _value_pages('Sign-in Chain', 'Register a sign-in chain at', context) \
+                + _wallet(wallet, 'Sign-in Chain') \
+                + [('Sign-in Chain', f'Series #{series},\nlength {length},\neveryday key\ngeneration #{generation}'),
+                   ('Confirm', f'Register the chain?\nID {ident}')]
+        elif kind == CONTACT:
+            out = _value_pages('Contact', 'Set contact address at' if address is not None
+                               else 'Remove contact address at', context) + _wallet(wallet, 'Contact') \
+                + (_value_pages('Contact', 'Address', address) if address is not None else []) \
+                + [('Contact', f'Sequence #{sequence}'),
+                   ('Confirm', f'{"Set the address" if address is not None else "Remove the address"}?\nID {ident}')]
         elif kind == WATCHONLY:
             out = [('Watch-only', f'Share the watch-only\nkey of wallet\n#{wallet}?'),
                    ('Confirm', 'It can make your\naddresses but\ncannot sign.\nShare it?')]

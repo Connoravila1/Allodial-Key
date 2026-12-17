@@ -342,6 +342,76 @@ class Chain(Base):
             P.contact_statement('a b', 1)
 
 
+class Counters(Base):
+    """Counters move in bounded steps, so none can be pushed to its ceiling to freeze the account
+    (the reviewed attacks, turned around: the attack is refused and the owner can still act)."""
+
+    def test_signup_generation_must_be_below_1024(self):
+        self.assertEqual(P.SIGNUP_GENERATION_MAX, 1023)
+        h = SoftwareHolder(SEED, 0, K.INDEX_MAX)            # the reviewed attack: sign up at 2^31 - 1
+        with self.assertRaises(ValueError):
+            h.signup(self.info(), CTX)                       # the holder will not sign it
+        # and a recognizer refuses it even from a holder that does: build the body by hand
+        body = SoftwareHolder(SEED, 0, 1023).signup(self.info(), CTX)
+        for g in (1024, 2**31 - 1):
+            self.refused(self.rec.signup(dict(body, generation=g)), 'bad generation')
+        self.assertEqual(self.rec.accounts, {})
+        self.assertTrue(self.rec.signup(body)['ok'])         # 1023 is the most
+        self.assertEqual(self.acct()['generation'], 1023)
+
+    def test_replace_steps_are_at_most_16(self):
+        self.signup()
+        for g in (0, 17, 100, K.INDEX_MAX):                  # not greater than stored, or too far
+            owner = SoftwareHolder(SEED)
+            body = (owner.replace(self.info(), CTX, g) if g <= P.GENERATION_MAX
+                    else dict(owner.replace(self.info(), CTX, 1), generation=g))
+            self.refused(self.rec.replace(body), 'generation must grow')
+        self.assertEqual(self.acct()['generation'], 0)
+        self.assertTrue(self.rec.replace(SoftwareHolder(SEED).replace(self.info(), CTX, 16))['ok'])
+        self.assertTrue(self.rec.replace(SoftwareHolder(SEED, 0, 16).replace(self.info(), CTX, 32))['ok'])
+        self.refused(self.rec.replace(SoftwareHolder(SEED, 0, 32).replace(self.info(), CTX, 49)), 'at most 16')
+        self.assertTrue(self.rec.replace(SoftwareHolder(SEED, 0, 32).replace(self.info(), CTX, 48))['ok'])
+        # the holder will not ask for more than the device signs
+        with self.assertRaises(HolderError):
+            SoftwareHolder(SEED).replace(self.info(), CTX, 1024)
+
+    def test_contact_sequence_steps_are_at_most_1024(self):
+        self.signup()
+        # the reviewed attack: jump the sequence to 2^63 - 1 so no later change is ever accepted
+        for seq in (2**63 - 1, 2**31, 1025):
+            body = dict(self.h.set_contact(self.info(), CTX, 'me@x', 1), sequence=seq)
+            self.refused(self.rec.contact(body), 'sequence must grow by at most 1024')
+        with self.assertRaises(HolderError):
+            self.h.set_contact(self.info(), CTX, 'evil@x', 2**63 - 1)
+        self.assertEqual(self.acct()['sequence'], 0)
+        self.assertTrue(self.rec.contact(self.h.set_contact(self.info(), CTX, 'a@x', 1024))['ok'])
+        self.assertTrue(self.rec.contact(self.h.set_contact(self.info(), CTX, 'b@x', 2048))['ok'])
+        self.refused(self.rec.contact(self.h.set_contact(self.info(), CTX, 'c@x', 2048)), 'must grow')
+        self.assertEqual(self.acct()['contact'], 'b@x')
+
+    def test_chain_series_steps_are_at_most_1024(self):
+        self.signup()
+        for series in (2**63 - 1, 1025):
+            body = dict(self.h.register_chain(self.info(), CTX, 1, 3), series=series)
+            self.refused(self.rec.chain(body), 'series must grow by at most 1024')
+        self.assertIsNone(self.acct()['chain'])
+        self.assertTrue(self.rec.chain(self.h.register_chain(self.info(), CTX, 1024, 3))['ok'])
+        self.refused(self.rec.chain(self.h.register_chain(self.info(), CTX, 1024, 3)), 'series must grow')
+        self.assertTrue(self.rec.chain(self.h.register_chain(self.info(), CTX, 2048, 3))['ok'])
+        self.refused(self.rec.chain(self.h.register_chain(self.info(), CTX, 3073, 3)), 'at most 1024')
+        with self.assertRaises(HolderError):
+            self.h.register_chain(self.info(), CTX, P.DEVICE_SEQUENCE_MAX + 1, 3)
+        with self.assertRaises(ValueError):
+            self.h.register_chain(self.info(), CTX, 1, P.CHAIN_LENGTH_MAX + 1)
+
+    def test_statements_the_device_builds_are_not_free_text(self):
+        for m in ('sign up everyday x', 'sign in challenge x', 'contact none sequence 1', 'chain generation 1',
+                  'chain', 'contact', 'sign up', 'sign in'):
+            self.assertTrue(P.statement_start(m), m)
+        for m in ('signup', 'contacts list', 'chains', 'Sign up', ' sign up', 'please sign up', 'sign upon', 'hello'):
+            self.assertFalse(P.statement_start(m), m)
+
+
 class Cutoff(Base):
     def test_cutoff(self):
         self.rec.cutoff = 5000.0

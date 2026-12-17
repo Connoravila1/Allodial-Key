@@ -31,6 +31,8 @@
 #define AUTH_TAG_CONTEXT "authority/v0/context"
 #define AUTH_TAG_MESSAGE "authority/v0/message"
 #define AUTH_TAG_REPLACE "authority/v0/replace"
+#define AUTH_TAG_CHAIN_SEED "authority/v0/chain/seed"
+#define AUTH_TAG_CHAIN "authority/v0/chain"
 // Anti-exfil tags: BIP340 part of the Avila Labs anti-exfil standard (0.21.0)
 #define AUTH_TAG_S2C_DATA "s2c/schnorr/data"
 #define AUTH_TAG_S2C_POINT "s2c/schnorr/point"
@@ -59,6 +61,14 @@ void authority_message_hash(
 // tagged_hash("authority/v0/replace", len(context) || context || be32(generation) || everyday_pubkey)
 void authority_replace_hash(const char* context, size_t context_len, uint32_t generation,
     const uint8_t everyday_pubkey[AUTH_PUBKEY_LEN], uint8_t hash[AUTH_HASH_LEN]);
+
+// The anchor of a sign-in chain (docs/PROTOCOL.md, section 6), from the
+// everyday key for (wallet, generation, context), which stays on the device:
+//   x_0 = TH("authority/v0/chain/seed", k || be32(series))
+//   x_i = TH("authority/v0/chain", be32(i) || x_(i-1)),  anchor = x_length
+// length is 1 to AUTH_CHAIN_LENGTH_MAX.
+bool authority_chain_anchor(uint32_t wallet, uint32_t generation, const char* context, size_t context_len,
+    uint32_t series, uint32_t length, uint8_t anchor[AUTH_HASH_LEN]);
 
 // Keys (all need an unlocked keychain)
 bool authority_owner_pubkey(uint32_t wallet, const char* context, size_t context_len, uint8_t pubkey[AUTH_PUBKEY_LEN]);

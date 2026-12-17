@@ -729,6 +729,22 @@ bool keychain_pin_matches(const uint8_t* pin, const size_t pin_len)
     return ok;
 }
 
+bool keychain_pin_check_counted(const uint8_t* pin, const size_t pin_len)
+{
+    if (!has_wallet_key || !has_pin_check || !keychain_has_pin() || !storage_decrement_counter()) {
+        return false;
+    }
+    const bool ok = keychain_pin_matches(pin, pin_len);
+    if (ok) {
+        storage_restore_counter(); // (ignore failure as it can't make things worse)
+    } else if (keychain_pin_attempts_remaining() == 0) {
+        JADE_LOGW("Multiple wrong PINs - erasing encrypted keys");
+        keychain_erase_encrypted();
+        keychain_clear();
+    }
+    return ok;
+}
+
 bool keychain_has_pin(void) { return has_encrypted_blob; }
 
 uint8_t keychain_pin_attempts_remaining(void) { return storage_get_counter(); }

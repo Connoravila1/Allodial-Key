@@ -575,6 +575,25 @@ void jade_process_load_in_message(jade_process_t* process, bool blocking)
     jade_process_get_in_message(&process->ctx, process_cbor_msg, blocking);
 }
 
+// Fetch the next message of an exchange that began with a message from 'source'.  A message from any
+// other source is refused, with an error sent to that source, and the wait goes on: an exchange is
+// the one connection's, and whatever else arrives does not end it or touch what it protects.
+void jade_process_load_in_message_from(jade_process_t* process, const jade_msg_source_t source)
+{
+    if (source == SOURCE_NONE) {
+        jade_process_free_current_message(process); // no exchange to belong to: no message
+        return;
+    }
+    while (true) {
+        jade_process_load_in_message(process, true);
+        if (!process->ctx.cbor || process->ctx.source == source) {
+            return; // the message of the exchange, or none (connection lost)
+        }
+        jade_process_reject_message(process, CBOR_RPC_PROTOCOL_ERROR,
+            "Busy: an exchange with another connection is in progress");
+    }
+}
+
 // NOTE: the return here indicates whether a message was taken and passed to the writer callback
 // which could handle it in some way - *NOT* that the processing was logically 'successful' - if
 // this needs or other data needs to be returned to the caller the opaque context 'ctx' should be used.

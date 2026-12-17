@@ -228,11 +228,12 @@ bool holder_append(const uint8_t* record)
     return save_records(&r);
 }
 
-// Wait for the host's 'authority_holder' message.  False (and, unless the host
-// cancelled, the message rejected) if anything else arrives.
+// Wait for the host's 'authority_holder' message, from the source that started the exchange: a
+// message from another source is refused and the wait goes on.  False (and, unless the host
+// cancelled, the message rejected) if anything else arrives from this source.
 static bool await_holder_message(jade_process_t* process, CborValue* params)
 {
-    jade_process_load_in_message(process, true);
+    jade_process_load_in_message_from(process, process->ctx.source);
 
     if (IS_CURRENT_MESSAGE(process, "cancel")) {
         return false; // silent

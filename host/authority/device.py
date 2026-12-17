@@ -17,6 +17,7 @@ from typing import NamedTuple
 from . import cbor
 from .secp import ae_host_commit, ae_host_verify, is_xonly_pubkey, parse_compressed
 from . import hashsig, screen
+from . import protocol as P
 from .holder_store import HolderFileError
 from .keys import INDEX_MAX, replace_hash
 from .message import MessageError, check, context_valid, message_hash
@@ -28,6 +29,14 @@ class DeviceError(Exception):
         self.code = code
         self.message = message
         self.data = data
+
+
+class SignupResult(NamedTuple):
+    """What the device derived and signed for an account: the keys it named in the statement."""
+    owner: bytes
+    hash_owner: bytes
+    everyday: bytes
+    signature: 'OwnerSignature'
 
 
 class OwnerSignature(NamedTuple):
@@ -303,7 +312,7 @@ class Device:
 
     def get_everyday(self, generation: int, wallet: int = 0):
         """The wallet's everyday branch for a generation: (chain code, private key)."""
-        if not (isinstance(generation, int) and 0 <= generation <= INDEX_MAX):
+        if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
             raise MessageError('invalid generation')
         r = self.call('authority_get_everyday', dict(self._base(wallet), generation=generation))
         try:
@@ -379,6 +388,9 @@ class Device:
         the device reports, which a verifier holding the real key would
         still catch."""
         check(context, message)  # don't send what the device must refuse anyway
+        if P.statement_start(message):
+            raise MessageError('this is a protocol statement: the device signs it only through '
+                               'signup, chain or contact, which build it from its own keys')
         mh = message_hash(context, message)
         if screen.pages(screen.SIGN, wallet=wallet, context=context, message=message, hash32=mh) is None:
             raise MessageError('the device cannot show this message without hiding a space '
@@ -392,7 +404,7 @@ class Device:
         from 'generation'.  Returns (new everyday key, OwnerSignature)."""
         if not context_valid(context):
             raise MessageError('invalid context')
-        if not (isinstance(generation, int) and 0 <= generation <= INDEX_MAX):
+        if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
             raise MessageError('invalid generation')
 
         def expect_id(reply):
@@ -404,3 +416,79 @@ class Device:
         params = dict(self._base(wallet), context=context, generation=generation)
         reply, sig = self._owner_signature('authority_replace', params, expect_id, expect_pubkey, expect_hash_pubkey)
         return reply['everyday_pubkey'], sig
+
+    def signup(self, context: str, generation: int, challenge: bytes, wallet: int = 0, expect_pubkey: bytes = None,
+               expect_hash_pubkey: bytes = None) -> SignupResult:
+        """Create an account: the device derives its own everyday key for (generation, context) and its own
+        hash-based owner key, composes the sign-up statement from them and the challenge, and signs it.  The
+        statement is rebuilt here from the keys the device reports and must hash to what it signed, so the host
+        cannot name a key.  The caller checks that the everyday key is the one it expects (the host holding the
+        branch for this generation derives it too)."""
+        if not context_valid(context):
+            raise MessageError('invalid context')
+        if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
+            raise MessageError('invalid generation')
+        challenge = P.bytes_field(challenge, P.CHALLENGE_LEN, 'challenge')
+
+        def statement(reply):
+            epk = reply.get('everyday_pubkey') if isinstance(reply, dict) else None
+            hpk = reply.get('hash_pubkey') if isinstance(reply, dict) else None
+            if not (isinstance(epk, bytes) and is_xonly_pubkey(epk) and isinstance(hpk, bytes)
+                    and len(hpk) == hashsig.PK_LEN):
+                raise DeviceError(0, 'bad keys in reply')
+            return P.signup_statement(epk, hpk, generation, challenge)
+
+        if screen.pages(screen.SIGNUP, wallet=wallet, generation=generation, context=context, challenge=challenge,
+                        hash32=bytes(32)) is None:
+            raise MessageError('the device cannot show this request')
+        params = dict(self._base(wallet), context=context, generation=generation, challenge=challenge)
+        reply, sig = self._owner_signature('authority_signup', params,
+                                           lambda r: message_hash(context, statement(r)),
+                                           expect_pubkey, expect_hash_pubkey)
+        return SignupResult(reply['pubkey'], reply['hash_pubkey'], reply['everyday_pubkey'], sig)
+
+    def chain(self, context: str, generation: int, series: int, length: int, wallet: int = 0,
+              expect_pubkey: bytes = None, expect_hash_pubkey: bytes = None):
+        """Register a sign-in chain: the device derives the everyday key for (generation, context), the chain
+        from it (docs/PROTOCOL.md section 6) and its anchor, and signs the statement naming them.  Returns
+        (anchor, OwnerSignature); the caller compares the anchor with the one it computes from the same key."""
+        if not context_valid(context):
+            raise MessageError('invalid context')
+        if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
+            raise MessageError('invalid generation')
+        if not (isinstance(series, int) and 0 <= series <= P.DEVICE_SEQUENCE_MAX):
+            raise MessageError('invalid series')
+        if not (isinstance(length, int) and 1 <= length <= P.CHAIN_LENGTH_MAX):
+            raise MessageError('invalid length')
+
+        def statement(reply):
+            anchor = reply.get('anchor') if isinstance(reply, dict) else None
+            if not (isinstance(anchor, bytes) and len(anchor) == 32):
+                raise DeviceError(0, 'bad anchor in reply')
+            return P.chain_statement(generation, series, anchor, length)
+
+        if screen.pages(screen.CHAIN, wallet=wallet, generation=generation, context=context, series=series,
+                        length=length, hash32=bytes(32)) is None:
+            raise MessageError('the device cannot show this request')
+        params = dict(self._base(wallet), context=context, generation=generation, series=series, length=length)
+        reply, sig = self._owner_signature('authority_chain', params,
+                                           lambda r: message_hash(context, statement(r)),
+                                           expect_pubkey, expect_hash_pubkey)
+        return reply['anchor'], sig
+
+    def contact(self, context: str, address: str, sequence: int, wallet: int = 0, expect_pubkey: bytes = None,
+                expect_hash_pubkey: bytes = None):
+        """Set the contact address (P.NO_CONTACT removes it): shown on the device as an address and a number,
+        and signed as `contact <address> sequence <n>`."""
+        if not context_valid(context):
+            raise MessageError('invalid context')
+        if not (isinstance(sequence, int) and 0 <= sequence <= P.DEVICE_SEQUENCE_MAX):
+            raise MessageError('invalid sequence')
+        statement = P.contact_statement(address, sequence)
+        mh = message_hash(context, statement)
+        shown = None if address == P.NO_CONTACT else address
+        if screen.pages(screen.CONTACT, wallet=wallet, context=context, address=shown, sequence=sequence,
+                        hash32=mh) is None:
+            raise MessageError('the device cannot show this request')
+        params = dict(self._base(wallet), context=context, address=address, sequence=sequence)
+        return self._owner_signature('authority_contact', params, lambda r: mh, expect_pubkey, expect_hash_pubkey)[1]

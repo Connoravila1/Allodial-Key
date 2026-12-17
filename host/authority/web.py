@@ -6,18 +6,30 @@ Wraps a Recognizer.  Pages: / (a link "Sign in with your key"), /account (the
 owner key, everyday generation, contact address, sign-out).  The link is a
 plain GET to the holder app (authority.app) with the site's context, a fresh
 challenge from Recognizer.info() and a return URL on this origin; the app
-answers with a POST of the protocol body to /return/<action>.
+answers with a POST of the protocol body to /authority/v0/return/<action>.
 
 The site's context is its host as the browser sees it, so it must be the
-host[:port] of the address people use.  A session is a random HttpOnly,
-SameSite=Lax cookie naming a row in a server-side table.  A contact change
-carries a random single-use `state` in its return URL, bound to the session
-that started it, because the return POST comes from another origin and may
-carry no cookie.  The session table holds the owner key (public) only.
+host[:port] of the address people use.  The return address is the one the
+protocol names, https://<context>/authority/v0/return/<action> (http only for
+a loopback context), with nothing after the action.  A session is a random
+HttpOnly, SameSite=Lax cookie naming a row in a server-side table, which holds
+the owner key (public) and the everyday generation the sign-in was made with:
+each request checks it against the record, and a session from an older
+generation (the everyday key was replaced since) is ended.  A contact change
+is bound to the browser that started it by its owner key and sequence number,
+because the return POST comes from another origin and may carry no cookie.
+
+Cookies.  Served over https, the cookies are named `__Host-sid` and
+`__Host-pre` and set with `Secure; Path=/` and no Domain, so a browser
+refuses them from any other origin or path, and another origin on the same
+registrable domain cannot plant one (the browser rejects a `__Host-` cookie
+set without Secure, or with a Domain).  Over loopback http, for local demos
+only, the plain names `sid` and `pre` are used, without Secure: a browser
+does not accept `__Host-` cookies on http.
 
 Login CSRF.  Every page that carries an authorize link sets a "pre" cookie
 (random, HttpOnly, SameSite=Lax, 10 minutes) and binds the challenge it
-issued (and, for a contact change, the state) to it.  The return POST, which
+issued (and, for a contact change, its key) to it.  The return POST, which
 may come from another site, acts on nothing: it parks the body under a
 single-use token and answers 303 to GET /complete?token=..., a top-level
 same-site request that carries the Lax cookie.  /complete proceeds only if
@@ -37,7 +49,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import protocol as P
-from .app import PORT, URL_MAX, origin_of, page, security_headers
+from .app import ACTIONS, PORT, RETURN_PATH, origin_of, page, scheme_for, security_headers
 from .recognizer import Recognizer
 
 SESSION_TTL = 3600
@@ -48,8 +60,7 @@ TABLE_MAX = 10000
 BODY_MAX = 1 << 16
 COOKIE = 'sid'
 PRE_COOKIE = 'pre'
-RETURN_PREFIX = '/return/'
-ACTIONS = ('signin', 'signup', 'contact')
+RETURN_PREFIX = RETURN_PATH
 
 
 def short(hexkey: str) -> str:
@@ -59,8 +70,12 @@ def short(hexkey: str) -> str:
 class Site:
     def __init__(self, recognizer: Recognizer, base: str, app_url: str, now=time.time):
         self.rec, self.base, self.app_url, self.now = recognizer, base.rstrip('/'), app_url.rstrip('/'), now
-        self.sessions = {}      # sid -> {owner, expires}
-        self.states = {}        # state -> {sid, owner, address, sequence, expires}
+        # https: __Host- cookies, Secure; loopback http (local demos): plain names
+        self.secure = self.base.startswith('https://')
+        self.cookie = ('__Host-' if self.secure else '') + COOKIE
+        self.pre_cookie = ('__Host-' if self.secure else '') + PRE_COOKIE
+        self.sessions = {}      # sid -> {owner, generation, expires}
+        self.states = {}        # owner:sequence -> {owner, address, sequence, expires}
         self.pre = {}           # pre id -> {expires}
         self.bound = {}         # challenge or state -> {pre, expires}
         self.tokens = {}        # token -> {action, body, state, expires}
@@ -74,25 +89,50 @@ class Site:
             del table[next(iter(table))]
         table[key] = value
 
-    def new_session(self, owner: str) -> str:
+    def generation_of(self, owner):
+        """The everyday generation in the record for this owner key, or None."""
+        with self.rec.lock:
+            acct = self.rec.accounts.get(owner)
+            return acct['generation'] if acct else None
+
+    def new_session(self, owner: str, generation: int = None) -> str:
+        """`generation` is the one the sign-in was verified under (read before verifying, so a replacement
+        in between ends the session); the record's current one if not given."""
+        if generation is None:
+            generation = self.generation_of(owner)
         sid = os.urandom(32).hex()
         with self.lock:
-            self._put(self.sessions, sid, {'owner': owner, 'expires': self.now() + SESSION_TTL})
+            self._put(self.sessions, sid, {'owner': owner, 'generation': generation,
+                                           'expires': self.now() + SESSION_TTL})
         return sid
 
     def session(self, sid):
+        """The owner key of a live session; None, and the session ended, if its everyday generation is
+        older than the record's (the key it signed in with has been replaced)."""
         with self.lock:
             s = self.sessions.get(sid)
-            return s['owner'] if s and s['expires'] >= self.now() else None
+            if not (s and s['expires'] >= self.now()):
+                return None
+            owner, generation = s['owner'], s['generation']
+        current = self.generation_of(owner)
+        if current is None or generation is None or generation < current:
+            self.end_session(sid)
+            return None
+        return owner
 
     def end_session(self, sid):
         with self.lock:
             self.sessions.pop(sid, None)
 
-    def new_state(self, sid: str, owner: str, address: str, sequence: int) -> str:
-        state = os.urandom(16).hex()
+    @staticmethod
+    def state_key(owner, sequence) -> str:
+        return f'{owner}:{sequence}'
+
+    def new_state(self, owner: str, address: str, sequence: int) -> str:
+        """The pending contact change for this owner and sequence (the return address carries nothing else)."""
+        state = self.state_key(owner, sequence)
         with self.lock:
-            self._put(self.states, state, {'sid': sid, 'owner': owner, 'address': address, 'sequence': sequence,
+            self._put(self.states, state, {'owner': owner, 'address': address, 'sequence': sequence,
                                            'expires': self.now() + STATE_TTL})
         return state
 
@@ -137,9 +177,9 @@ class Site:
             t = self.tokens.pop(token, None)
         return t if t and t['expires'] >= self.now() else None
 
-    def authorize_url(self, action: str, pre: str, extra: dict = None, state: str = None) -> str:
+    def authorize_url(self, action: str, pre: str, extra: dict = None) -> str:
         """The link to the holder app for `action`, with a fresh challenge issued to the browser holding `pre`."""
-        ret = self.base + RETURN_PREFIX + action + (f'?state={state}' if state else '')
+        ret = self.base + RETURN_PREFIX + action
         challenge = self.rec.info()['challenge']
         self.bind(challenge, pre)
         q = {'context': self.rec.context, 'challenge': challenge, 'action': action, 'return': ret}
@@ -169,10 +209,14 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(303, b'', {'Location': location, **(headers or {})})
 
     def _sid(self):
-        return self._cookie_value(COOKIE)
+        return self._cookie_value(self.site.cookie)
+
+    def _attrs(self) -> str:
+        """Path=/ always and no Domain; Secure over https (what a __Host- cookie requires)."""
+        return 'Path=/; HttpOnly; SameSite=Lax' + ('; Secure' if self.site.secure else '')
 
     def _cookie(self, sid: str, expire: bool = False) -> dict:
-        return {'Set-Cookie': f'{COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax' + ('; Max-Age=0' if expire else '')}
+        return {'Set-Cookie': f'{self.site.cookie}={sid}; {self._attrs()}' + ('; Max-Age=0' if expire else '')}
 
     def _owner(self):
         return self.site.session(self._sid())
@@ -186,11 +230,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _pre(self):
         """(pre id, headers to send): the browser's pre-auth cookie, made if missing."""
-        pre = self._cookie_value(PRE_COOKIE)
+        pre = self._cookie_value(self.site.pre_cookie)
         if self.site.pre_valid(pre):
             return pre, {}
         pre = self.site.new_pre()
-        return pre, {'Set-Cookie': f'{PRE_COOKIE}={pre}; Path=/; HttpOnly; SameSite=Lax; Max-Age={PRE_TTL}'}
+        return pre, {'Set-Cookie': f'{self.site.pre_cookie}={pre}; {self._attrs()}; Max-Age={PRE_TTL}'}
 
     def _message(self, status: int, title: str, text: str, links: str = '', headers: dict = None):
         e = html.escape
@@ -250,12 +294,12 @@ class _Handler(BaseHTTPRequestHandler):
         if u.path == '/contact':
             return self._start_contact(form)
         if u.path.startswith(RETURN_PREFIX) and u.path[len(RETURN_PREFIX):] in ACTIONS:
-            return self._return(u.path[len(RETURN_PREFIX):], urllib.parse.parse_qs(u.query), form)
+            return self._return(u.path[len(RETURN_PREFIX):], form)
         self._message(404, 'Not found', 'There is nothing here.')
 
     def _start_contact(self, form: dict):
         site = self.site
-        sid, owner = self._sid(), self._owner()
+        owner = self._owner()
         acct = site.rec.accounts.get(owner) if owner else None
         if acct is None:
             return self._redirect('/')
@@ -263,12 +307,12 @@ class _Handler(BaseHTTPRequestHandler):
         if not P.address_valid(address):
             return self._message(400, 'Refused', 'a contact address is one word, with no spaces')
         sequence = acct['sequence'] + 1
-        state = site.new_state(sid, owner, address, sequence)
+        state = site.new_state(owner, address, sequence)
         pre, h = self._pre()
         site.bind(state, pre)
-        self._redirect(site.authorize_url('contact', pre, {'address': address, 'sequence': str(sequence)}, state), h)
+        self._redirect(site.authorize_url('contact', pre, {'address': address, 'sequence': str(sequence)}), h)
 
-    def _return(self, action: str, query: dict, form: dict):
+    def _return(self, action: str, form: dict):
         """Park the answer; act only when the same browser comes back to /complete."""
         try:
             body = json.loads(form.get('body', ''))
@@ -276,7 +320,7 @@ class _Handler(BaseHTTPRequestHandler):
             body = None
         if not isinstance(body, dict):
             return self._message(400, 'Refused', 'no answer from your key')
-        token = self.site.park(action, body, (query.get('state') or [None])[0])
+        token = self.site.park(action, body, None)
         self._redirect('/complete?token=' + token)
 
     def _complete(self, parked):
@@ -284,12 +328,12 @@ class _Handler(BaseHTTPRequestHandler):
         if parked is None:
             return self._message(400, 'Refused', 'this answer is unknown, used or too old')
         action, body = parked['action'], parked['body']
-        pre = self._cookie_value(PRE_COOKIE)
-        key = parked['state'] if action == 'contact' else body.get('challenge')
+        pre = self._cookie_value(site.pre_cookie)
+        key = site.state_key(body.get('owner'), body.get('sequence')) if action == 'contact' else body.get('challenge')
         if not site.take_bound(key, pre):
             return self._message(400, 'Refused', 'this answer was not asked for by this browser')
         if action == 'contact':
-            st = site.take_state(parked['state'])
+            st = site.take_state(key)
             if (st is None or body.get('owner') != st['owner'] or body.get('address') != st['address']
                     or body.get('sequence') != st['sequence']):
                 return self._message(400, 'Refused', 'this answer is not for a request this site made')
@@ -297,6 +341,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not r['ok']:
                 return self._message(400, 'Refused', r['error'])
             return self._redirect('/account')
+        owner = body.get('owner')
+        generation = site.generation_of(owner) if isinstance(owner, str) else None   # before the check, see new_session
         r = site.rec.signup(body) if action == 'signup' else site.rec.signin(body)
         if not r['ok']:
             links, h = '', {}
@@ -305,7 +351,9 @@ class _Handler(BaseHTTPRequestHandler):
                 links = (f'<p><a href="{html.escape(site.authorize_url("signup", pre), quote=True)}">'
                          f'Create an account</a></p>')
             return self._message(400, 'Refused', r['error'], links, h)
-        sid = site.new_session(body['owner'])
+        if action == 'signup':
+            generation = site.generation_of(body['owner'])
+        sid = site.new_session(body['owner'], generation)
         self._redirect('/account', self._cookie(sid))
 
 
@@ -315,7 +363,7 @@ def make_site_server(app_url: str = f'http://127.0.0.1:{PORT}', port: int = 0, c
     handler = type('Handler', (_Handler,), {})
     srv = ThreadingHTTPServer(('127.0.0.1', port), handler)
     context = context or f'127.0.0.1:{srv.server_address[1]}'
-    site = Site(Recognizer(context, store, cutoff, now), f'http://{context}', app_url, now)
+    site = Site(Recognizer(context, store, cutoff, now), f'{scheme_for(context)}://{context}', app_url, now)
     handler.site = site
     return srv, site
 

@@ -16,11 +16,13 @@ import subprocess
 import unittest
 
 from authority.message import MESSAGE_MAX, context_valid, message_hash, message_valid
+from authority import protocol as P
 from authority import screen
 from authority.screen import message_pages
 
 HERE = os.path.dirname(__file__)
 CLI = os.path.join(HERE, '..', 'build', 'message_cli')
+STATEMENT_CLI = os.path.join(HERE, '..', 'build', 'statement_cli')
 
 
 def _font_metrics():
@@ -65,6 +67,23 @@ def run_req(reqs):
     """reqs: [(kind, wallet, generation, context or None, message or None)]"""
     lines = [f'{k} {w} {g} {_hex(c)} {_hex(m)}\n' for k, w, g, c, m in reqs]
     r = subprocess.run([CLI], input=''.join(lines), capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(f'C driver failed: {r.stderr[:500]}')
+    return [json.loads(line) for line in r.stdout.splitlines()]
+
+
+def run_req_ext(reqs):
+    """reqs: [(kind, wallet, generation, context, message or None, n1, n2)]: sign-up (5, message is the challenge),
+    chain (6, n1 series, n2 length) and contact (7, message is the address, None removes it, n1 sequence)."""
+    lines = [f'{k} {w} {g} {_hex(c)} {_hex(m)} {n1} {n2}\n' for k, w, g, c, m, n1, n2 in reqs]
+    r = subprocess.run([CLI], input=''.join(lines), capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(f'C driver failed: {r.stderr[:500]}')
+    return [json.loads(line) for line in r.stdout.splitlines()]
+
+
+def run_statements(lines):
+    r = subprocess.run([STATEMENT_CLI], input=''.join(line + '\n' for line in lines), capture_output=True, text=True)
     if r.returncode:
         raise AssertionError(f'C driver failed: {r.stderr[:500]}')
     return [json.loads(line) for line in r.stdout.splitlines()]
@@ -229,6 +248,126 @@ class OtherScreens(unittest.TestCase):
         for req, cv in zip(reqs, run_req(reqs)):
             with self.subTest(req=req):
                 self.check(req, cv['pages'])
+
+
+class Statements(unittest.TestCase):
+    """The statements the device composes from its own keys are the ones the recognizer rebuilds, and
+    authority_sign refuses free text that begins like any of them."""
+
+    def test_composed_statements_match_the_protocol(self):
+        r = random.Random(11)
+        reqs, want = [], []
+        for _ in range(300):
+            kind = r.choice(['signup', 'chain', 'contact'])
+            b32 = lambda: r.choice([bytes(32), b'\xff' * 32, r.randbytes(32)])      # noqa: E731
+            if kind == 'signup':
+                a, h, g, c = b32(), b32(), r.choice([0, 1, 1023, r.randrange(1024)]), r.randbytes(16)
+                reqs.append(f'signup {a.hex()} {h.hex()} {g} {c.hex()}')
+                want.append(P.signup_statement(a, h, g, c))
+            elif kind == 'chain':
+                g, s, a, n = r.randrange(1024), r.choice([0, 1, 2**20, r.randrange(2**20)]), b32(), r.choice([1, 10000, r.randrange(1, 10001)])
+                reqs.append(f'chain {g} {s} {a.hex()} {n}')
+                want.append(P.chain_statement(g, s, a, n))
+            else:
+                addr = r.choice(['none', 'me@example.org', 'x', 'q' * 256, '~!#$%^&*()'])
+                seq = r.choice([0, 1, 2**20, r.randrange(2**20)])
+                reqs.append(f'contact {"-" if addr == P.NO_CONTACT else addr.encode().hex()} {seq}')
+                want.append(P.contact_statement(addr, seq))
+        for req, w, got in zip(reqs, want, run_statements(reqs)):
+            self.assertEqual(got['text'], w, req)
+
+    def test_out_of_range_refused(self):
+        a, c = ('02' * 32), ('07' * 16)
+        reqs = [f'signup {a} {a} 1024 {c}', f'signup {a} {a} 2147483647 {c}', f'signup {a} {a} 0 {"07" * 15}',
+                f'chain 1024 1 {a} 3', f'chain 0 1048577 {a} 3', f'chain 0 1 {a} 0', f'chain 0 1 {a} 10001',
+                'contact 6d 1048577', 'contact - 1048577', 'contact 20 1',
+                f'contact {("61" * 257)} 1']
+        for req, got in zip(reqs, run_statements(reqs)):
+            self.assertIsNone(got['text'], req)
+
+    def test_statement_starts_refused_in_free_text(self):
+        msgs = ['sign up everyday', 'sign up', 'sign in challenge x', 'sign in', 'contact none sequence 1',
+                'contact', 'chain generation 0', 'chain', 'signup', 'contacts', 'chains of thought',
+                'Sign up', ' sign up', 'x sign up', 'sign upon', 'sign inside', 'hello', 'a']
+        got = run_statements([f'start {m.encode().hex() if m.strip() == m else "20" + m.strip().encode().hex()}'
+                              for m in msgs])
+        for m, g in zip(msgs, got):
+            self.assertEqual(g['start'], P.statement_start(m), m)
+        self.assertTrue(all(g['start'] for g in got[:8]))
+        self.assertFalse(any(g['start'] for g in got[8:]))
+
+
+class StatementScreens(unittest.TestCase):
+    """Sign-up, chain and contact screens: C and Python agree page for page, every page fits, the
+    context (and address) read back exactly, and the numbers are shown in words."""
+
+    def check(self, req, pages, head_of):
+        kind, w, g, c, m, n1, n2 = req
+        py = screen.pages(kind, wallet=w, generation=g, context=c, hash32=bytes.fromhex('deadbeef'),
+                          challenge=m if kind == screen.SIGNUP else None, series=n1, length=n2, sequence=n1)
+        self.assertEqual(pages, None if py is None else [list(p) for p in py])
+        self.assertIsNotNone(pages, req)
+        self.assertEqual(pages[-1][0], 'Confirm')
+        got = ''
+        for _, body in pages:
+            self.assertLess(len(body), 100)
+            self.assertLessEqual(screen_lines(body), TEXT_LINES, body)
+            lines = body.split('\n')
+            if lines[0] in (head_of + ':', head_of + ' (cont.):'):
+                got += ''.join(lines[1:])
+        self.assertEqual(got, c)
+        if w:
+            self.assertIn(f'In wallet:\n#{w}', [b for _, b in pages])
+        return [b for _, b in pages]
+
+    def test_signup(self):
+        reqs = [(screen.SIGNUP, w, g, c, bytes(range(16)), 0, 0)
+                for c in GOOD_CONTEXTS for w in (0, 5) for g in (0, 7, 1023)]
+        for req, cv in zip(reqs, run_req_ext(reqs)):
+            bodies = self.check(req, cv['pages'], 'Create an account at')
+            self.assertIn(f'Everyday key\ngeneration #{req[2]}', bodies)
+            self.assertTrue(any(b.startswith('Challenge:') for b in bodies))
+            self.assertEqual(''.join(b.split('\n', 1)[1].replace('\n', '') for b in bodies
+                                     if b.startswith('Challenge')), req[4].hex())
+
+    def test_chain(self):
+        reqs = [(screen.CHAIN, w, g, c, None, s, n)
+                for c in GOOD_CONTEXTS for w in (0, 2) for g, s, n in ((0, 0, 1), (3, 1048576, 10000), (1023, 17, 400))]
+        for req, cv in zip(reqs, run_req_ext(reqs)):
+            bodies = self.check(req, cv['pages'], 'Register a sign-in chain at')
+            self.assertIn(f'Series #{req[5]},\nlength {req[6]},\neveryday key\ngeneration #{req[2]}', bodies)
+
+    def test_contact(self):
+        addrs = [None, 'a@b', 'me@example.org', 'x' * 256, 'W' * 256, '~!#$%^&*()' * 25, 'none-of-your-business']
+        reqs = [(screen.CONTACT, w, 0, c, a, n, 0)
+                for c in GOOD_CONTEXTS for w in (0, 9) for a in addrs for n in (0, 1, 1048576)]
+        for req, cv in zip(reqs, run_req_ext(reqs)):
+            kind, w, g, c, a, n, _ = req
+            head = 'Remove contact address at' if a is None else 'Set contact address at'
+            py = screen.pages(kind, wallet=w, context=c, hash32=bytes.fromhex('deadbeef'), sequence=n, address=a)
+            self.assertEqual(cv['pages'], None if py is None else [list(p) for p in py])
+            self.assertIsNotNone(cv['pages'], req)
+            bodies = [b for _, b in cv['pages']]
+            got, addr = '', ''
+            for b in bodies:
+                self.assertLessEqual(screen_lines(b), TEXT_LINES, b)
+                first, _, rest = b.partition('\n')
+                if first in (head + ':', head + ' (cont.):'):
+                    got += rest.replace('\n', '')
+                if first in ('Address:', 'Address (cont.):'):
+                    addr += rest.replace('\n', '')
+            self.assertEqual(got, c)
+            self.assertEqual(addr, a or '')
+            self.assertIn(f'Sequence #{n}', bodies)
+            self.assertEqual(bodies[-1], ('Remove the address' if a is None else 'Set the address') + '?\nID deadbeef')
+            self.assertEqual('Address:' in ' '.join(x.split('\n')[0] for x in bodies), a is not None)
+
+    def test_out_of_range_has_no_pages(self):
+        reqs = [(screen.SIGNUP, 0, 1024, 'a', b'\x07' * 16, 0, 0), (screen.CHAIN, 0, 0, 'a', None, 1048577, 3),
+                (screen.CHAIN, 0, 0, 'a', None, 1, 10001), (screen.CHAIN, 0, 0, 'a', None, 1, 0),
+                (screen.CONTACT, 0, 0, 'a', '-', 1048577, 0)]
+        for req, cv in zip(reqs, run_req_ext(reqs)):
+            self.assertIsNone(cv['pages'], req)
 
 
 if __name__ == '__main__':

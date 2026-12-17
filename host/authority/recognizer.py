@@ -131,7 +131,7 @@ class Recognizer:
         owner = P.hex_field(body.get('owner'), 32, 'owner key')
         hash_owner = P.hex_field(body.get('hash_owner'), hashsig.PK_LEN, 'hash owner key')
         everyday = P.hex_field(body.get('everyday'), 32, 'everyday key')
-        generation = P.int_field(body.get('generation'), 0, INDEX_MAX, 'generation')
+        generation = P.int_field(body.get('generation'), 0, P.SIGNUP_GENERATION_MAX, 'generation')
         sig, hsig = self._owner_sig(body)
         challenge = self._consume(body)
         if owner.hex() in self.accounts:
@@ -171,6 +171,8 @@ class Recognizer:
         sig, hsig = self._owner_sig(body)
         if generation <= acct['generation']:
             raise Refuse('generation must grow')
+        if generation > acct['generation'] + P.REPLACE_STEP:
+            raise Refuse(f'generation must grow by at most {P.REPLACE_STEP}')
         if not is_xonly_pubkey(everyday):
             raise Refuse('bad key')
         if not verify_owner_replace(owner, bytes.fromhex(acct['hash_owner']), self.context, generation, everyday,
@@ -190,6 +192,8 @@ class Recognizer:
         sig, hsig = self._owner_sig(body)
         if sequence <= acct['sequence']:
             raise Refuse('sequence must grow')
+        if sequence > acct['sequence'] + P.COUNTER_STEP:
+            raise Refuse(f'sequence must grow by at most {P.COUNTER_STEP}')
         statement = P.contact_statement(address, sequence)
         if not verify_owner_message(owner, bytes.fromhex(acct['hash_owner']), self.context, statement, sig, hsig):
             raise Refuse('bad owner signature')
@@ -210,8 +214,11 @@ class Recognizer:
         sig, hsig = self._owner_sig(body)
         if generation != acct['generation']:
             raise Refuse('not the current generation')
-        if series <= (acct['chain']['series'] if acct['chain'] else 0):
+        stored = acct['chain']['series'] if acct['chain'] else 0
+        if series <= stored:
             raise Refuse('series must grow')
+        if series > stored + P.COUNTER_STEP:
+            raise Refuse(f'series must grow by at most {P.COUNTER_STEP}')
         statement = P.chain_statement(generation, series, anchor, length)
         if not verify_owner_message(owner, bytes.fromhex(acct['hash_owner']), self.context, statement, sig, hsig):
             raise Refuse('bad owner signature')

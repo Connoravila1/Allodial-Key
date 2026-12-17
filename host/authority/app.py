@@ -9,14 +9,20 @@ being asked, in words, and signs only when the person presses Approve on that
 page; it then answers with a form that POSTs the protocol body (docs/PROTOCOL.md
 section 8) to the return URL.  Nothing is sent anywhere else.
 
-The origin rule (return_allowed).  The context is the site's name as the
-browser sees it, and the body goes only to that name:
+The return rule (return_allowed).  The context is the site's name as the
+browser sees it, and the body goes only to the one address the protocol
+names for it, docs/PROTOCOL.md section 9:
+
+  https://<context>/authority/v0/return/<action>
 
   - the context is "host" or "host:port";
-  - the return URL's scheme is http if its host is 127.0.0.1 or localhost
-    (local demos), and https otherwise;
-  - the return URL's netloc (host[:port], no user info) must equal the
-    context, ignoring case; a port written in one and not the other differs;
+  - the scheme is http if the host is 127.0.0.1 or localhost (local demos),
+    and https otherwise;
+  - the netloc (host[:port], no user info) equals the context, exactly; a
+    port written in one and not the other differs;
+  - the path is /authority/v0/return/ and the action asked for, with no
+    query, no fragment and nothing else: the app never posts a signed answer
+    to any other path of the site;
   - a context that cannot be a netloc (it holds "/" or "@") matches nothing.
 
 Anything else gets an error page and nothing is signed.
@@ -61,6 +67,7 @@ URL_MAX = 2048
 BODY_MAX = 4096
 ACTIONS = ('signin', 'signup', 'contact')
 LOCAL_HOSTS = ('127.0.0.1', 'localhost')
+RETURN_PATH = P.PATH + 'return/'     # /authority/v0/return/
 AUTOSUBMIT = 'document.forms[0].submit()'
 AUTOSUBMIT_HASH = "'sha256-%s'" % base64.b64encode(hashlib.sha256(AUTOSUBMIT.encode()).digest()).decode()
 
@@ -69,9 +76,22 @@ STYLE = ('body{font-family:sans-serif;max-width:40em;margin:3em auto;padding:0 1
          'code{background:#eee;padding:.1em .3em}')
 
 
-def return_allowed(context: str, url: str) -> bool:
-    """The origin rule above."""
-    if not (isinstance(context, str) and context_valid(context) and isinstance(url, str)
+def scheme_for(context: str) -> str:
+    """http on the computer itself (local demos), https for any other site."""
+    host = urllib.parse.urlsplit('//' + context).hostname
+    return 'http' if host in LOCAL_HOSTS else 'https'
+
+
+def return_url(context: str, action: str) -> str:
+    """The only address the app answers a site's request to."""
+    if not (context_valid(context) and action in ACTIONS):
+        raise ValueError('no return address')
+    return f'{scheme_for(context)}://{context}{RETURN_PATH}{action}'
+
+
+def return_allowed(context: str, url: str, action: str) -> bool:
+    """The return rule above."""
+    if not (isinstance(context, str) and context_valid(context) and isinstance(url, str) and action in ACTIONS
             and len(url) <= URL_MAX and all(0x21 <= ord(c) <= 0x7E for c in url)):
         return False
     try:
@@ -82,9 +102,9 @@ def return_allowed(context: str, url: str) -> bool:
         return False
     if u.scheme not in ('http', 'https') or not host or '@' in u.netloc:
         return False
-    if u.scheme != ('http' if host in LOCAL_HOSTS else 'https'):
+    if u.scheme != scheme_for(context) or u.netloc != context:
         return False
-    return u.netloc.lower() == context.lower()
+    return url == return_url(context, action)
 
 
 def origin_of(url: str) -> str:
@@ -198,7 +218,7 @@ class _Handler(BaseHTTPRequestHandler):
         context, ret, action = q.get('context'), q.get('return'), q.get('action')
         if action not in ACTIONS:
             return self._error(400, 'unknown action')
-        if not return_allowed(context, ret):
+        if not return_allowed(context, ret, action):
             return self._error(400, 'the return address is not the site that asked (the context)')
         try:
             P.hex_field(q.get('challenge'), P.CHALLENGE_LEN, 'challenge')
@@ -208,7 +228,7 @@ class _Handler(BaseHTTPRequestHandler):
                         or not (q.get('sequence') or '').isdigit():
                     raise P.ProtocolError('bad address or sequence')
                 request['address'] = q['address']
-                request['sequence'] = P.int_field(int(q['sequence']), 0, 2**63 - 1, 'sequence')
+                request['sequence'] = P.int_field(int(q['sequence']), 0, P.DEVICE_SEQUENCE_MAX, 'sequence')
                 P.contact_statement(request['address'], request['sequence'])
         except P.ProtocolError as e:
             return self._error(400, str(e))

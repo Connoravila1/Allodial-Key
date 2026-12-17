@@ -18,8 +18,12 @@ import urllib.parse
 import urllib.request
 
 from authority import keys as K
-from authority.app import (AUTOSUBMIT_HASH, HolderApp, device_app, make_app_server, return_allowed, software_app)
-from authority.web import make_site_server
+from authority import protocol as P
+from authority.app import (AUTOSUBMIT_HASH, HolderApp, device_app, make_app_server, return_allowed, return_url,
+                           software_app)
+from authority.holder import SoftwareHolder
+from authority.recognizer import Recognizer
+from authority.web import Site, make_site_server
 
 MNEMONIC = 'abandon ' * 11 + 'about'
 
@@ -151,7 +155,7 @@ class TestStory(WebCase):
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(link(home.body)).query)
         self.assertEqual(q['context'], [self.site.rec.context])
         self.assertEqual(q['action'], ['signin'])
-        self.assertEqual(q['return'], [self.site_url + '/return/signin'])
+        self.assertEqual(q['return'], [self.site_url + '/authority/v0/return/signin'])
         acct = self.signup()
         self.assertIn('Your account', acct.body)
         self.assertIn('Contact address: none', acct.body)
@@ -254,26 +258,62 @@ class TestNoDevice(WebCase):
 
 class TestSecurity(WebCase):
     def test_return_origin_rule(self):
-        ok = [('127.0.0.1:8080', 'http://127.0.0.1:8080/return/signin'),
-              ('shop.example', 'https://shop.example/r'),
-              ('shop.example:8443', 'https://shop.example:8443/r'), ('localhost:9', 'http://localhost:9/r')]
-        bad = [('127.0.0.1:8080', 'http://127.0.0.1:8081/r'), ('127.0.0.1:8080', 'https://127.0.0.1:8080/r'),
-               ('shop.example', 'http://shop.example/r'), ('shop.example', 'https://shop.example:443/r'),
-               ('shop.example', 'https://evil.example/r'), ('shop.example', 'https://shop.example.evil.example/r'),
-               ('shop.example', 'https://shop.example@evil.example/r'), ('shop.example', 'https://evil.example@shop.example/r'),
-               ('shop.example', 'https://shop.example:80@evil.example/'), ('shop.example', 'javascript:alert(1)'),
-               ('shop.example', '//shop.example/r'), ('shop.example', '/r'), ('shop.example', 'https://shop.example/ r'),
-               ('shop.example/x', 'https://shop.example/x'), ('Shop.Example', 'https://shop.example/r'), ('Bad Context', 'https://shop.example/r'), (None, 'x')]
-        for c, u in ok:
-            self.assertTrue(return_allowed(c, u), (c, u))
-        for c, u in bad:
-            self.assertFalse(return_allowed(c, u), (c, u))
+        R = '/authority/v0/return/'
+        ok = [('127.0.0.1:8080', 'signin', 'http://127.0.0.1:8080' + R + 'signin'),
+              ('shop.example', 'signup', 'https://shop.example' + R + 'signup'),
+              ('shop.example:8443', 'contact', 'https://shop.example:8443' + R + 'contact'),
+              ('localhost:9', 'signin', 'http://localhost:9' + R + 'signin')]
+        bad = [('127.0.0.1:8080', 'signin', 'http://127.0.0.1:8081' + R + 'signin'),
+               ('127.0.0.1:8080', 'signin', 'https://127.0.0.1:8080' + R + 'signin'),
+               ('shop.example', 'signin', 'http://shop.example' + R + 'signin'),
+               ('shop.example', 'signin', 'https://shop.example:443' + R + 'signin'),
+               ('shop.example', 'signin', 'https://evil.example' + R + 'signin'),
+               ('shop.example', 'signin', 'https://shop.example.evil.example' + R + 'signin'),
+               ('shop.example', 'signin', 'https://shop.example@evil.example' + R + 'signin'),
+               ('shop.example', 'signin', 'https://evil.example@shop.example' + R + 'signin'),
+               ('shop.example', 'signin', 'https://shop.example:80@evil.example/'),
+               ('shop.example', 'signin', 'javascript:alert(1)'), ('shop.example', 'signin', '//shop.example' + R + 'signin'),
+               ('shop.example', 'signin', '/r'), ('shop.example', 'signin', 'https://shop.example' + R + ' signin'),
+               ('shop.example/x', 'signin', 'https://shop.example/x' + R + 'signin'),
+               ('Shop.Example', 'signin', 'https://shop.example' + R + 'signin'),
+               ('Bad Context', 'signin', 'https://shop.example' + R + 'signin'), (None, 'signin', 'x'),
+               # any other path of the site, or anything added to the right one
+               ('shop.example', 'signin', 'https://shop.example/r'),
+               ('shop.example', 'signin', 'https://shop.example/forum/new-post?board=public'),
+               ('shop.example', 'signin', 'https://shop.example/anything/at/all'),
+               ('shop.example', 'signin', 'https://shop.example/return/signin'),
+               ('shop.example', 'signin', 'https://shop.example' + R + 'signin?state=1'),
+               ('shop.example', 'signin', 'https://shop.example' + R + 'signin#x'),
+               ('shop.example', 'signin', 'https://shop.example' + R + 'signin/'),
+               ('shop.example', 'signin', 'https://shop.example' + R + 'signin/../signup'),
+               ('shop.example', 'signin', 'https://shop.example' + R + 'signup'),     # the action asked is the path
+               ('shop.example', 'signin', 'https://shop.example' + R),
+               ('shop.example', 'replace', 'https://shop.example' + R + 'replace'), ('shop.example', None, 'x')]
+        for c, a, u in ok:
+            self.assertTrue(return_allowed(c, u, a), (c, u))
+            self.assertEqual(return_url(c, a), u)
+        for c, a, u in bad:
+            self.assertFalse(return_allowed(c, u, a), (c, u))
+
+    def test_app_refuses_any_other_path_of_the_site(self):
+        """The reviewed attack: the app posted the signed answer to a path of the site's choosing."""
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.home_link()).query).items()}
+        for ret in (self.site_url + '/forum/new-post?board=public', self.site_url + '/anything/at/all',
+                    self.site_url + '/return/signin', self.site_url + '/authority/v0/return/signin?state=1',
+                    self.site_url + '/authority/v0/return/signup'):
+            r = self.b.get(self.app_url + '/authorize?' + urllib.parse.urlencode({**q, 'return': ret}))
+            self.assertEqual(r.status, 400, ret)
+            self.assertNotIn('nonce', r.body)
+        self.assertEqual(self.app.nonces, {})
+        r = self.b.get(self.app_url + '/authorize?' + urllib.parse.urlencode(q))
+        self.assertEqual(r.status, 200)
 
     def test_mismatched_return_refused(self):
         good = link(self.b.get(self.site_url + '/').body)
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(good).query)
-        for ret in ('http://127.0.0.1:1/return/signin', 'https://evil.example/return/signin',
-                    'http://localhost:%d/return/signin' % self.site_srv.server_address[1]):
+        R = '/authority/v0/return/signin'
+        for ret in ('http://127.0.0.1:1' + R, 'https://evil.example' + R,
+                    'http://localhost:%d%s' % (self.site_srv.server_address[1], R)):
             q2 = {k: v[0] for k, v in q.items()}
             q2['return'] = ret
             r = self.b.get(self.app_url + '/authorize?' + urllib.parse.urlencode(q2))
@@ -362,7 +402,7 @@ class TestSecurity(WebCase):
         # the answer goes to the validated origin only
         self.assertIn(f"form-action {self.site_url}", done.headers['Content-Security-Policy'])
         self.assertIn(AUTOSUBMIT_HASH, done.headers['Content-Security-Policy'])
-        self.assertEqual(autoform(done.body)[0], self.site_url + '/return/signin')
+        self.assertEqual(autoform(done.body)[0], self.site_url + '/authority/v0/return/signin')
 
     def test_challenge_replay_refused_by_site(self):
         self.signup()
@@ -409,25 +449,27 @@ class TestSecurity(WebCase):
         self.assertEqual(Browser().get(self.site_url + '/complete?token=00').status, 400)
         self.assertEqual(self.account().status, 303)
 
-    def test_contact_return_needs_its_state(self):
+    def test_contact_return_needs_its_request(self):
         self.signup()
         r = self.b.post(self.site_url + '/contact', {'address': 'a@example.org'})
         done = self.approve(self.approval(r.headers['Location']))
         action, body = autoform(done.body)
-        stateless = action.split('?')[0]
-        self.assertEqual(self.post_back(stateless, body).status, 400)                   # no state
-        self.assertEqual(self.post_back(action.replace('state=', 'state=0'), body).status, 400)
+        self.assertEqual(action, self.site_url + '/authority/v0/return/contact')     # nothing else in the address
         self.assertEqual(self.post_back(action, body, Browser()).status, 400)           # another browser
         self.assertEqual(self.post_back(action, body).status, 303)                      # the one that asked
         self.assertEqual(self.post_back(action, body).status, 400)                      # single use
         self.assertEqual(self.site.rec.accounts[next(iter(self.site.rec.accounts))]['contact'], 'a@example.org')
+        # an answer for a change this browser never asked for
+        body2 = json.loads(body)
+        body2['sequence'] += 5
+        self.assertEqual(self.post_back(action, json.dumps(body2)).status, 400)
 
     def test_wrong_key_for_site_refused(self):
         # a body signed for another context fails at the site (the recognizer checks the context)
         other = software_app(MNEMONIC)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.home_link()).query).items()}
         body = other.sign({'context': 'other.example', 'challenge': q['challenge'], 'action': 'signup'})
-        r = self.post_back(self.site_url + '/return/signup', json.dumps(body))
+        r = self.post_back(self.site_url + '/authority/v0/return/signup', json.dumps(body))
         self.assertEqual(r.status, 400)
         self.assertEqual(self.site.rec.accounts, {})
 
@@ -443,8 +485,126 @@ class TestSecurity(WebCase):
             self.assertNotIn(s.hex(), stored)
         for word in MNEMONIC.split()[:2]:
             self.assertNotIn(f'"{word} ', stored)
-        # sessions hold the public owner key and nothing else
-        self.assertTrue(all(set(v) == {'owner', 'expires'} for v in self.site.sessions.values()))
+        # sessions hold the public owner key, the everyday generation and nothing else
+        self.assertTrue(all(set(v) == {'owner', 'generation', 'expires'} for v in self.site.sessions.values()))
+
+
+class TestSessions(WebCase):
+    def test_session_ends_after_replace(self):
+        """After the everyday key is replaced, a session made with the old key is ended at its next request."""
+        self.signup()
+        self.assertEqual(self.account().status, 200)
+        (owner,) = self.site.rec.accounts
+        self.assertEqual([v['generation'] for v in self.site.sessions.values()], [0])
+        # the owner replaces the everyday key (the device's job): generation 1
+        owner_side = SoftwareHolder(K.bip39_seed(MNEMONIC))
+        self.assertTrue(self.site.rec.replace(owner_side.replace(self.site.rec.info(), self.site.rec.context, 1))['ok'])
+        r = self.account()
+        self.assertEqual(r.status, 303)                     # sent back to sign in
+        self.assertEqual(self.site.sessions, {})            # and the session is gone, not just refused
+        self.assertEqual(self.b.post(self.site_url + '/contact', {'address': 'me@example.org'}).status, 303)
+        self.assertEqual(self.site.rec.accounts[owner]['contact'], None)
+
+    def test_session_checked_against_the_record(self):
+        site = Site(Recognizer('127.0.0.1:1'), 'http://127.0.0.1:1', 'http://127.0.0.1:47110')
+        rec, ctx = site.rec, site.rec.context
+        h = SoftwareHolder(K.bip39_seed(MNEMONIC))
+        self.assertTrue(rec.signup(h.signup(rec.info(), ctx))['ok'])
+        owner = h._owner_pubkey(ctx).hex()
+        sid = site.new_session(owner)
+        self.assertEqual(site.session(sid), owner)
+        self.assertTrue(rec.replace(SoftwareHolder(K.bip39_seed(MNEMONIC)).replace(rec.info(), ctx, 1))['ok'])
+        self.assertIsNone(site.session(sid))
+        self.assertNotIn(sid, site.sessions)
+        # a sign-in verified under the old generation does not outlive a replacement made meanwhile
+        sid2 = site.new_session(owner, 0)
+        self.assertIsNone(site.session(sid2))
+        self.assertEqual(site.session(site.new_session(owner)), owner)      # the current generation lives
+
+
+class TestCookies(unittest.TestCase):
+    """Over https the cookies are __Host- ones, Secure, Path=/, no Domain; loopback http keeps the plain names."""
+
+    def setUp(self):
+        self.srv, self.site = make_site_server('http://127.0.0.1:47110', 0, context='shop.example')
+        self.port = self.srv.server_address[1]
+        serve(self.srv)
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def req(self, method, path, body=None, headers=None):
+        import http.client
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        c.request(method, path, body, headers or {})
+        r = c.getresponse()
+        data = r.read().decode()
+        c.close()
+        return r, data
+
+    def test_https_site_uses_host_prefixed_secure_cookies(self):
+        self.assertTrue(self.site.secure)
+        self.assertEqual(self.site.base, 'https://shop.example')
+        r, page = self.req('GET', '/')
+        cookie = r.getheader('Set-Cookie')
+        self.assertTrue(cookie.startswith('__Host-pre='), cookie)
+        attrs = [a.strip() for a in cookie.split(';')[1:]]
+        for must in ('Secure', 'Path=/', 'HttpOnly', 'SameSite=Lax'):
+            self.assertIn(must, attrs)
+        self.assertFalse([a for a in attrs if a.lower().startswith('domain')], cookie)
+        pre = cookie.split(';')[0].split('=', 1)[1]
+        # a sign-up, answered to the protocol's return address, ends with the session cookie set the same way
+        challenge = re.search(r'challenge=([0-9a-f]{32})', page).group(1)
+        body = SoftwareHolder(K.bip39_seed(MNEMONIC)).signup({'context': 'shop.example', 'challenge': challenge},
+                                                              'shop.example')
+        r, _ = self.req('POST', '/authority/v0/return/signup', urllib.parse.urlencode({'body': json.dumps(body)}),
+                        {'Content-Type': 'application/x-www-form-urlencoded'})
+        self.assertEqual(r.status, 303)
+        r, _ = self.req('GET', r.getheader('Location'), headers={'Cookie': f'__Host-pre={pre}'})
+        self.assertEqual(r.status, 303, r.getheader('Location'))
+        cookie = r.getheader('Set-Cookie')
+        self.assertTrue(cookie.startswith('__Host-sid='), cookie)
+        attrs = [a.strip() for a in cookie.split(';')[1:]]
+        for must in ('Secure', 'Path=/', 'HttpOnly', 'SameSite=Lax'):
+            self.assertIn(must, attrs)
+        self.assertFalse([a for a in attrs if a.lower().startswith('domain')], cookie)
+        sid = cookie.split(';')[0].split('=', 1)[1]
+        self.assertEqual(self.req('GET', '/account', headers={'Cookie': f'__Host-sid={sid}'})[0].status, 200)
+        # sign-out expires it with the same attributes
+        r, _ = self.req('POST', '/signout', '', {'Cookie': f'__Host-sid={sid}',
+                                                  'Content-Type': 'application/x-www-form-urlencoded'})
+        self.assertIn('Secure', r.getheader('Set-Cookie'))
+        self.assertIn('Max-Age=0', r.getheader('Set-Cookie'))
+
+    def test_planted_plain_cookies_are_not_read(self):
+        """A cookie another origin could set (no __Host- prefix) means nothing to an https site."""
+        r, page = self.req('GET', '/')
+        challenge = re.search(r'challenge=([0-9a-f]{32})', page).group(1)
+        planted = 'ab' * 32
+        body = SoftwareHolder(K.bip39_seed(MNEMONIC)).signup({'context': 'shop.example', 'challenge': challenge},
+                                                              'shop.example')
+        r, _ = self.req('POST', '/authority/v0/return/signup', urllib.parse.urlencode({'body': json.dumps(body)}),
+                        {'Content-Type': 'application/x-www-form-urlencoded'})
+        r, text = self.req('GET', r.getheader('Location'), headers={'Cookie': f'pre={planted}'})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(self.site.rec.accounts, {})
+
+    def test_loopback_http_keeps_plain_names(self):
+        srv, site = make_site_server('http://127.0.0.1:47110', 0)
+        serve(srv)
+        try:
+            self.assertFalse(site.secure)
+            import http.client
+            c = http.client.HTTPConnection('127.0.0.1', srv.server_address[1], timeout=10)
+            c.request('GET', '/')
+            cookie = c.getresponse().getheader('Set-Cookie')
+            self.assertTrue(cookie.startswith('pre='), cookie)
+            self.assertNotIn('Secure', cookie)     # a browser does not take a Secure cookie from http
+            self.assertIn('Path=/', cookie)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == '__main__':

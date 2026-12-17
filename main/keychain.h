@@ -92,5 +92,9 @@ WARN_UNUSED_RESULT bool keychain_unwrap_wallet_key(
 // without any attempt being counted.  Needs K.
 void keychain_remember_pin(const uint8_t* pin, size_t pin_len);
 bool keychain_pin_matches(const uint8_t* pin, size_t pin_len);
+// The same check, counted as an unlock is: an attempt is used before the check, put back
+// if the PIN is right, and the last wrong one erases the encrypted keys and the holders
+// (and locks the keychain).  For owner actions that ask for the PIN again (adding a holder).
+bool keychain_pin_check_counted(const uint8_t* pin, size_t pin_len);
 
 #endif /* KEYCHAIN_H_ */

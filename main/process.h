@@ -104,6 +104,8 @@ void jade_process_call_on_exit(jade_process_t* process, void_fn_t fn, void* para
 
 // A process can have a 'current' input message for processing
 void jade_process_load_in_message(jade_process_t* process, bool blocking);
+// Blocking, and only a message from 'source' (an exchange started from it) is returned
+void jade_process_load_in_message_from(jade_process_t* process, jade_msg_source_t source);
 void jade_process_transfer_current_message(jade_process_t* process, jade_process_t* new_process);
 void jade_process_free_current_message(jade_process_t* process);
 

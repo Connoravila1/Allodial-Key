@@ -39,6 +39,7 @@ MNEMONIC = 'abandon ' * 11 + 'about'
 SEED = K.bip39_seed(MNEMONIC)
 TIMEOUT = 30
 MAXI = 2**31 - 1
+GENERATION_MAX = 1023           # the most the device signs or gives for a generation
 CTX_CHARS = set('abcdefghijklmnopqrstuvwxyz0123456789._:/@-')
 HASH_PARTS = 5  # (9536 + 2047) // 2048
 
@@ -99,13 +100,13 @@ def is_int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def ok_index(params, name, required):
+def ok_index(params, name, required, hi=MAXI):
     v = params.get(name)
     if isinstance(v, (Raw, DictList)):
         return None
     if v is None:
         return not required
-    return is_int(v) and 0 <= v <= MAXI
+    return is_int(v) and 0 <= v <= hi
 
 
 def ok_context(v):
@@ -119,7 +120,8 @@ def ok_message(v):
         return None
     if not (isinstance(v, str) and 1 <= len(v) <= 512):
         return False
-    return (all(0x20 <= ord(c) <= 0x7e for c in v) and v[0] != ' ' and v[-1] != ' ' and '  ' not in v)
+    return (all(0x20 <= ord(c) <= 0x7e for c in v) and v[0] != ' ' and v[-1] != ' ' and '  ' not in v
+            and not any(v == w or v.startswith(w + ' ') for w in ('sign up', 'sign in', 'contact', 'chain')))
 
 
 def ok_bytes(v, n):
@@ -143,7 +145,7 @@ def ok_request(method, p):
     if method == 'authority_get_watchonly':
         return w
     if method == 'authority_get_everyday':
-        return all_ok(w, ok_index(p, 'generation', True))
+        return all_ok(w, ok_index(p, 'generation', True, GENERATION_MAX))
     ctx = ok_context(p.get('context'))
     if method == 'authority_get_pubkey':
         return all_ok(w, ctx)
@@ -151,7 +153,7 @@ def ok_request(method, p):
     if method == 'authority_sign':
         return all_ok(w, ctx, ok_message(p.get('message')), c)
     if method == 'authority_replace':
-        return all_ok(w, ctx, ok_index(p, 'generation', True), c)
+        return all_ok(w, ctx, ok_index(p, 'generation', True, GENERATION_MAX), c)
     raise ValueError(method)
 
 
@@ -335,7 +337,7 @@ class Fuzzer:
         if r.random() < 0.4:
             p['wallet'] = r.choice([0, 1, 5, MAXI])
         if method in ('authority_get_everyday', 'authority_replace'):
-            p['generation'] = r.choice([0, 1, 9, MAXI])
+            p['generation'] = r.choice([0, 1, 9, GENERATION_MAX])
         if method in ('authority_get_pubkey', 'authority_sign', 'authority_replace'):
             p['context'] = r.choice(['a', 'bank.example', 'x' * 64, 'ssh://me@host', 'agent:homelab/1'])
         if method == 'authority_sign':

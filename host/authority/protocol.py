@@ -17,8 +17,15 @@ CHALLENGE_LEN = 16
 CHALLENGE_TTL = 300             # seconds
 CHAIN_SEED_TAG = 'authority/v0/chain/seed'
 CHAIN_TAG = 'authority/v0/chain'
-CHAIN_LENGTH_MAX = 100000       # this reference's bound (the spec sets none)
+CHAIN_LENGTH_MAX = 10000        # this reference's bound, and the device's (the spec sets none)
 NO_CONTACT = 'none'
+# Counters move in bounded steps, so that none can be driven to its ceiling and freeze the account
+GENERATION_MAX = 1023           # the device's own bound on any generation
+SIGNUP_GENERATION_MAX = 1023    # sign-up: a generation below 1024
+REPLACE_STEP = 16               # replace: greater than the stored generation, at most this much more
+COUNTER_STEP = 1024             # contact sequence and chain series: greater than stored, at most this much more
+DEVICE_SEQUENCE_MAX = 2**20     # the most the device signs for a sequence or a series
+STATEMENT_STARTS = ('sign up', 'sign in', 'contact', 'chain')
 REQUESTS = ('signup', 'signin', 'replace', 'contact', 'chain', 'signin-chain')
 
 
@@ -66,7 +73,7 @@ def signup_statement(everyday_pk: bytes, hash_owner_pk: bytes, generation: int, 
     """The hash-based owner key is named in the statement so the curve
     signature binds it: otherwise whoever relays a sign-up could keep the
     curve signature and attach a hash key and signature of their own."""
-    int_field(generation, 0, INDEX_MAX, 'generation')
+    int_field(generation, 0, SIGNUP_GENERATION_MAX, 'generation')
     everyday_pk = bytes_field(everyday_pk, 32, 'everyday key')
     hash_owner_pk = bytes_field(hash_owner_pk, 32, 'hash owner key')
     challenge = bytes_field(challenge, CHALLENGE_LEN, 'challenge')
@@ -77,6 +84,14 @@ def signup_statement(everyday_pk: bytes, hash_owner_pk: bytes, generation: int, 
 def signin_statement(challenge: bytes) -> str:
     challenge = bytes_field(challenge, CHALLENGE_LEN, 'challenge')
     return _checked(f'sign in challenge {challenge.hex()}')
+
+
+def statement_start(message: str) -> bool:
+    """True if the message begins with the first words of a statement defined here
+    ('sign up', 'sign in', 'contact', 'chain'): the device signs those only through the
+    requests that build them itself (mirrors main/authority_message.c)."""
+    return isinstance(message, str) and any(
+        message == w or message.startswith(w + ' ') for w in STATEMENT_STARTS)
 
 
 def contact_statement(address: str, sequence: int) -> str:
