@@ -333,9 +333,6 @@ Each with why it is open and the next step:
   are curve-only by design.  After a recognizer's cutoff, only owner
   signatures count for it.  Next step: decide whether everyday keys get a
   hash-based form, once real use shows how often they sign.
-- **The link.**  Sending the hash signature takes longer than making it.
-  Bluetooth is being restored; measure it, and a faster serial rate, on the
-  LilyGO.
 - **Companion app.**  Desktop first, on the Python library (`host/`).
   Blockstream's app (`green_android`, GPL-3.0) runs nearly everything through
   its Bitcoin library; only its `jade/` module (about 3.4k lines: USB,
