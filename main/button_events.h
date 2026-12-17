@@ -8,6 +8,16 @@ typedef enum {
     BTN_YES,
     BTN_NO,
 
+    BTN_QR_BRIGHTNESS,
+    BTN_QR_OPTIONS,
+    BTN_QR_DISPLAY_EXIT,
+
+    BTN_CAMERA_HELP,
+    BTN_CAMERA_CLICK,
+    BTN_CAMERA_EXIT,
+
+    BTN_AIRGAP,
+
     BTN_BLE_CONFIRM,
     BTN_BLE_DENY,
 

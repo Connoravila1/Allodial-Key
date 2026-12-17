@@ -173,6 +173,61 @@ the new everyday key itself, so a host cannot slip in a key of its own.
 - `wallet` is optional (default 0).  Malformed input is refused, never
   crashes the device.
 
+### The air-gap QR transport
+
+A third way to carry the same CBOR messages, for a device that has a camera
+(T-Display S3 Pro with the camera, and the emulator built with `--camera`):
+no cable and no radio.  Choose "Air gap (QR)" on the device's home screen.
+
+- **One UR type, `authority-rpc`.**  Its payload is one CBOR message, byte
+  for byte what would go over serial.  Long messages are an animated
+  sequence of codes (BC-UR fountain codes, as Jade's PSBTs were).
+- **Both directions.**  The computer shows its request to the device's
+  camera.  The device runs it through the normal handlers and shows the reply,
+  or its own request (`holder_get`, `holder_store`), as an animated code on
+  its screen.  When the computer has read the code the person presses the
+  device's top-left button and the device is back to scanning.  The top-left
+  button on the scan screen leaves the loop.
+- **What it will run.**  `get_version_info`, `auth_user`, every `authority_*`
+  message (the holder answers, the add, remove and list holder requests and
+  the key and signature requests), and `cancel`.  Anything else is refused,
+  every `debug_*` method included, and so are `logout`, `add_entropy` and
+  `set_epoch`.  A payload that is not exactly one complete request is not
+  passed on at all.
+- **Nothing changes on the device.**  Every confirmation screen is as on
+  USB and Bluetooth; the PIN is typed on the device; unlock is `auth_user`
+  and the holder exchange, with the same rules for wrong secrets (refused
+  before they cost an attempt) and wrong PINs.  A keychain unlocked over QR
+  works for the QR transport only, and is locked again when the person leaves
+  the loop.
+- **The whole hash signature in one reply.**  Fetching it in 2 KB parts would
+  be five more codes shown and scanned.  When `authority_signature` comes in
+  over QR its reply also carries the whole 9,536-byte `hash_signature`
+  (next to `signature` and `hash_signature_parts`), about 9.7 KB, shown as
+  about a hundred codes.  Over USB and Bluetooth the reply is unchanged.
+  The host checks it exactly as it checks the parts.
+- **Round trips.**  One is a request code scanned by the device and the
+  reply code shown back, with a press of the device's top-left button once
+  the computer has read it.
+
+  | Owner action | Round trips | Over USB |
+  |---|---|---|
+  | Unlock | 2: `auth_user` (reply `holder_get`), then `authority_holder` | 2 messages |
+  | Sign-up statement, contact change, chain | 2: the request, then `authority_signature` | 2 + 5 parts |
+  | Replace | 2: the request, then `authority_signature` | 2 + 5 parts |
+  | Watch-only key, owner keys, everyday key | 1 | 1 |
+
+  The second round trip of a signature has the long reply: about 9.7 KB, in
+  about a hundred codes at 134 bytes each.  The emulator, which shows them
+  fast, takes about 12 s; on the device's screen at the normal rate
+  (about 0.45 s a code) a full pass takes about 45 s, and the computer may
+  need more than one pass.
+- **Not covered.**  The holder app's own screen and webcam capture.  A half-read request (the computer
+  stopped showing it part way) is dropped by leaving the loop and entering it again: the scanner keeps waiting
+  for the rest of the message it started.
+- **A note on `authority_get_everyday`.**  It returns the everyday private key, which over this transport is shown
+  on the device's screen as a code, as over a cable it crosses the cable.
+
 
 ## 8. Quantum
 

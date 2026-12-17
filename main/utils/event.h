@@ -7,6 +7,12 @@
 
 #define ESP_NO_EVENT 0xFF
 
+ESP_EVENT_DECLARE_BASE(JADE_EVENT);
+
+enum jade_events {
+    CAMERA_EXIT,
+};
+
 typedef struct wait_event_data_t wait_event_data_t;
 
 void sync_wait_event_handler(void* handler_arg, esp_event_base_t base, int32_t id, void* event_data);

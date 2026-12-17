@@ -31,6 +31,10 @@ static const char* get_interface_name_impl(const jade_msg_source_t source, const
     case SOURCE_LIBJADE:
         return "LIBJADE";
 #endif
+#ifdef CONFIG_HAS_CAMERA
+    case SOURCE_QR:
+        return "QR";
+#endif
     default:
         return "NONE";
     }
@@ -49,6 +53,12 @@ static RingbufHandle_t ble_out = NULL;
 static RingbufHandle_t qemu_tcp_out = NULL;
 #ifdef CONFIG_LIBJADE
 static RingbufHandle_t libjade_out = NULL;
+#endif
+#ifdef CONFIG_HAS_CAMERA
+static RingbufHandle_t qr_out = NULL;
+// Set while the main task is blocked waiting for the next message in a
+// multi-message exchange (see airgap.c)
+static volatile bool awaiting_in_message = false;
 #endif
 static jade_msg_source_t last_message_source = SOURCE_NONE;
 
@@ -87,6 +97,9 @@ bool write_ble(const uint8_t* msg, const size_t towrite, void* ignore);
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
 bool write_qemu_tcp(const uint8_t* msg, const size_t length, void* ignore);
 #endif
+#ifdef CONFIG_HAS_CAMERA
+bool airgap_take_reply(const uint8_t* msg, size_t len, void* ctx);
+#endif
 
 static bool outbound_writer_is_allowed(const outbound_message_writer_fn_t writer)
 {
@@ -99,6 +112,9 @@ static bool outbound_writer_is_allowed(const outbound_message_writer_fn_t writer
 #endif
 #if defined(CONFIG_FREERTOS_UNICORE) && defined(CONFIG_ETH_USE_OPENETH)
     is_allowed |= writer == write_qemu_tcp;
+#endif
+#ifdef CONFIG_HAS_CAMERA
+    is_allowed |= writer == airgap_take_reply;
 #endif
     return is_allowed;
 }
@@ -270,8 +286,19 @@ bool jade_process_init(TaskHandle_t** serial_h, TaskHandle_t** ble_h, TaskHandle
     JADE_ASSERT(ble_out);
 #endif
 
+#ifdef CONFIG_HAS_CAMERA
+    qr_out = create_ringbuffer(2 * MAX_QR_OUTPUT_MSG_SIZE + 32);
+    JADE_ASSERT(qr_out);
+#endif
+
 #ifdef CONFIG_LIBJADE
+#ifdef CONFIG_LIBJADE_CAMERA
+    // The camera build also serves the whole screen to the test host
+    // (get_display_bytes), which is far larger than any reply
+    libjade_out = create_ringbuffer(2 * (CONFIG_DISPLAY_WIDTH * CONFIG_DISPLAY_HEIGHT * 2 + 1024) + 32);
+#else
     libjade_out = create_ringbuffer(2 * MAX_OUTPUT_MSG_SIZE + 32);
+#endif
     JADE_ASSERT(libjade_out);
 #endif
 
@@ -369,11 +396,17 @@ void jade_process_push_out_message(const uint8_t* data, const size_t size, const
 #ifdef CONFIG_LIBJADE
         || source == SOURCE_LIBJADE
 #endif
+#ifdef CONFIG_HAS_CAMERA
+        || source == SOURCE_QR
+#endif
     );
 #else
     JADE_ASSERT(source == SOURCE_SERIAL || source == SOURCE_BLE
 #ifdef CONFIG_LIBJADE
         || source == SOURCE_LIBJADE
+#endif
+#ifdef CONFIG_HAS_CAMERA
+        || source == SOURCE_QR
 #endif
     );
 #endif
@@ -399,6 +432,13 @@ void jade_process_push_out_message(const uint8_t* data, const size_t size, const
 #ifdef CONFIG_LIBJADE
     case SOURCE_LIBJADE:
         ring = libjade_out;
+        handle = NULL;
+        break;
+#endif
+#ifdef CONFIG_HAS_CAMERA
+    case SOURCE_QR:
+        // Read by the air-gap task, which polls: no task to notify
+        ring = qr_out;
         handle = NULL;
         break;
 #endif
@@ -466,12 +506,19 @@ void jade_process_get_in_message(void* ctx, inbound_message_reader_fn_t reader, 
     JADE_ASSERT(!reader || inbound_reader_is_allowed(reader));
 
     const TickType_t delay = 40 / portTICK_PERIOD_MS;
+#ifdef CONFIG_HAS_CAMERA
+    // A blocking read is a handler waiting for the next message of an exchange
+    awaiting_in_message = blocking;
+#endif
     do {
         size_t item_size = 0;
         void* item = xRingbufferReceive(shared_in, &item_size, delay);
 
         if (item != NULL) {
             // Got item from queue
+#ifdef CONFIG_HAS_CAMERA
+            awaiting_in_message = false;
+#endif
             if (reader) {
                 reader(ctx, (uint8_t*)item, item_size);
             }
@@ -491,11 +538,19 @@ void jade_process_get_in_message(void* ctx, inbound_message_reader_fn_t reader, 
             if (lost_usb_connection || lost_ble_connection) {
                 JADE_LOGE("Lost connection, returning from blocking wait without fetching message");
                 last_message_source = SOURCE_NONE;
+#ifdef CONFIG_HAS_CAMERA
+                awaiting_in_message = false;
+#endif
                 return;
             }
         }
     } while (blocking);
 }
+
+#ifdef CONFIG_HAS_CAMERA
+// Whether the main task is blocked waiting for the next message of an exchange
+bool jade_process_is_awaiting_message(void) { return awaiting_in_message; }
+#endif
 
 void process_cbor_msg(void* ctx, uint8_t* data, size_t size)
 {
@@ -548,6 +603,11 @@ bool jade_process_get_out_message(outbound_message_writer_fn_t writer, const jad
 #ifdef CONFIG_LIBJADE
     case SOURCE_LIBJADE:
         ring = libjade_out;
+        break;
+#endif
+#ifdef CONFIG_HAS_CAMERA
+    case SOURCE_QR:
+        ring = qr_out;
         break;
 #endif
     default:

@@ -277,9 +277,10 @@ void authority_commit_reply(const void* ctx, CborEncoder* container)
 #define HASH_SIG_PART_LEN 2048
 #define HASH_SIG_PARTS ((AUTH_HS_SIG_LEN + HASH_SIG_PART_LEN - 1) / HASH_SIG_PART_LEN)
 
-// {signature, hash_signature_parts}
+// {signature, hash_signature_parts} and, over QR only, {..., hash_signature}
 typedef struct {
     uint8_t signature[AUTH_SIG_LEN];
+    const uint8_t* hash_signature; // the whole hash signature, or NULL to have it fetched in parts
 } signature_reply_t;
 
 void authority_signature_reply(const void* ctx, CborEncoder* container)
@@ -287,10 +288,13 @@ void authority_signature_reply(const void* ctx, CborEncoder* container)
     JADE_ASSERT(ctx);
     const signature_reply_t* const r = (const signature_reply_t*)ctx;
     CborEncoder map;
-    CborError cberr = cbor_encoder_create_map(container, &map, 2);
+    CborError cberr = cbor_encoder_create_map(container, &map, r->hash_signature ? 3 : 2);
     JADE_ASSERT(cberr == CborNoError);
     add_bytes_to_map(&map, "signature", r->signature, sizeof(r->signature));
     add_uint_to_map(&map, "hash_signature_parts", HASH_SIG_PARTS);
+    if (r->hash_signature) {
+        add_bytes_to_map(&map, "hash_signature", r->hash_signature, AUTH_HS_SIG_LEN);
+    }
     cberr = cbor_encoder_close_container(container, &map);
     JADE_ASSERT(cberr == CborNoError);
 }
@@ -300,7 +304,7 @@ void authority_signature_reply(const void* ctx, CborEncoder* container)
 // whose randomizer mixes the device's part (sent with the commitment) with
 // the host's entropy, so neither side can steer it and the rest of it is
 // fully determined.  The hash signature is too large for one reply and goes
-// out in parts, each asked for in order.
+// out in parts, each asked for in order (over QR it is in the reply itself).
 static void owner_signature(jade_process_t* process, const uint32_t wallet, const char* context,
     const size_t context_len, const uint8_t host_commitment[AUTH_COMMITMENT_LEN], commit_reply_t* reply)
 {
@@ -331,7 +335,7 @@ static void owner_signature(jade_process_t* process, const uint32_t wallet, cons
         jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid ae_host_entropy");
         goto cleanup;
     }
-    signature_reply_t sreply;
+    signature_reply_t sreply = { .hash_signature = NULL };
     if (!authority_sign(wallet, context, context_len, reply->id, host_commitment, host_entropy, sreply.signature)) {
         // Almost always a host error (entropy not matching its commitment);
         // the device's own checks on the signature also end here
@@ -347,6 +351,19 @@ static void owner_signature(jade_process_t* process, const uint32_t wallet, cons
         jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Hash signature check failed");
         goto cleanup;
     }
+#ifdef CONFIG_HAS_CAMERA
+    if (process->ctx.source == SOURCE_QR) {
+        // Over QR the whole hash signature is in this reply, so it is one animated code
+        // rather than a round trip for each part (the exchange ends here)
+        const size_t qr_buf_len = AUTH_HS_SIG_LEN + 256;
+        uint8_t* const qr_buf = JADE_MALLOC_PREFER_SPIRAM(qr_buf_len);
+        sreply.hash_signature = hsig;
+        jade_process_reply_to_message_result(&process->ctx, qr_buf, qr_buf_len, &sreply, authority_signature_reply);
+        free(qr_buf);
+        JADE_LOGI("Success");
+        goto cleanup;
+    }
+#endif
     jade_process_reply_to_message_result(&process->ctx, buf, sizeof(buf), &sreply, authority_signature_reply);
 
     for (size_t part = 0; part < HASH_SIG_PARTS; ++part) {

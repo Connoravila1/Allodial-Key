@@ -8,15 +8,11 @@
 
 #include "../jade_assert.h"
 
-#ifdef CONFIG_IDF_TARGET_ESP32S3
-#include <dsps_mem.h>
-#define jmemcpy dsps_memcpy_aes3
-#define jmemset dsps_memset_aes3
-#else
+// NOTE: the ESP32-S3 SIMD copies (esp-dsp's dsps_memcpy_aes3 and dsps_memset_aes3) are not used: the esp-dsp
+// dependency went when the wallet functions did, and nothing else here needs it
 #include <string.h>
 #define jmemcpy memcpy
 #define jmemset memset
-#endif
 
 static inline int safe_isalnum(int c) { return isalnum((unsigned char)c); }
 static inline int safe_isdigit(int c) { return isdigit((unsigned char)c); }

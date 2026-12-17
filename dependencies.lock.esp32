@@ -33,6 +33,30 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.1.1
+  espressif/esp32-camera:
+    component_hash: bc9c8a6b51df777a014fa295825b3de5069bc0300c317acff20c97cf4a10ac7d
+    dependencies:
+    - name: espressif/esp_jpeg
+      registry_url: https://components.espressif.com
+      require: public
+      version: ^1.3.1
+    - name: idf
+      require: private
+      version: '>=5.1'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.1.7
+  espressif/esp_jpeg:
+    component_hash: 47d19eac5f76fac06798c04f4d2579c7ab26fd33280ed10f43d8895175376bdf
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.3.2
   espressif/esp_lcd_touch:
     component_hash: 3f85a7d95af876f1a6ecca8eb90a81614890d0f03a038390804e5a77e2caf862
     dependencies:
@@ -89,11 +113,12 @@ direct_dependencies:
 - espressif/button
 - espressif/cbor
 - espressif/cmake_utilities
+- espressif/esp32-camera
 - espressif/esp_lcd_touch
 - espressif/esp_lcd_touch_cst816s
 - espressif/esp_lcd_touch_ft5x06
 - espressif/libsodium
 - idf
-manifest_hash: 927fdf9322ccfe91680cb14f90656453c6ae495957de705322597f5b0d8f2c9e
+manifest_hash: b4ba8b3c00626209a43854df81601348fbb57b80b1e4e14e03ce867a15e66128
 target: esp32
 version: 2.0.0

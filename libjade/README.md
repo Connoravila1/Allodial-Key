@@ -29,7 +29,8 @@ To build, run:
 The above command builds the files `libjade.[so|dylib]`, `libjade_static.a` and
 `libjade_daemon` in the directory `build_linux/libjade/`.
 
-Use `--help` to print other command line options.
+Use `--help` to print other command line options.  `--camera` adds the camera (the air-gap QR transport): the
+host pushes frames with the `set_camera_bytes` libjade request, and reads the screen with `get_display_bytes`.
 
 See `libjade/libjade.h` for the exposed programmatic interface, and
 the function `process_libjade_request()` in `libjade/libjade.c` to

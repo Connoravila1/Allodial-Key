@@ -27,6 +27,13 @@
 // Used by ble and serial when sending messages.
 #define MAX_OUTPUT_MSG_SIZE (1024 * 3)
 
+#ifdef CONFIG_HAS_CAMERA
+// The same for the air-gap QR source.  A reply over QR may carry the whole
+// 9,536-byte hash signature (see authority_rpc.c), which does not fit the
+// serial and Bluetooth limit above.  Only the QR output queue is this large.
+#define MAX_QR_OUTPUT_MSG_SIZE (1024 * 10)
+#endif
+
 // Cbor encoding function prototype
 typedef void (*cbor_encoder_fn_t)(const void*, CborEncoder*);
 
@@ -48,6 +55,10 @@ typedef enum {
 #ifdef CONFIG_LIBJADE
     ,
     SOURCE_LIBJADE
+#endif
+#ifdef CONFIG_HAS_CAMERA
+    ,
+    SOURCE_QR
 #endif
 } jade_msg_source_t;
 
@@ -97,6 +108,11 @@ void jade_process_transfer_current_message(jade_process_t* process, jade_process
 void jade_process_free_current_message(jade_process_t* process);
 
 // Push messages to/from a process
+#ifdef CONFIG_HAS_CAMERA
+// Whether the main task is blocked waiting for the next message of an exchange
+bool jade_process_is_awaiting_message(void);
+#endif
+
 WARN_UNUSED_RESULT bool jade_process_push_in_message(const uint8_t* data, size_t size);
 void jade_process_push_out_message(const uint8_t* data, size_t length, jade_msg_source_t source);
 

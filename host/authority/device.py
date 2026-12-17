@@ -354,12 +354,18 @@ class Device:
             raise DeviceError(0, 'anti-exfil check failed: signature rejected')
         if not (isinstance(parts, int) and 1 <= parts <= 16):
             raise DeviceError(0, 'bad signature reply')
-        hsig = b''
-        for i in range(parts):
-            chunk = self.call('authority_hash_signature', {'part': i})
-            if not isinstance(chunk, bytes):
-                raise DeviceError(0, 'bad hash signature part')
-            hsig += chunk
+        if 'hash_signature' in r:
+            # over QR the reply carries it whole (a round trip is a code shown and a code scanned)
+            hsig = r['hash_signature']
+            if not isinstance(hsig, bytes):
+                raise DeviceError(0, 'bad hash signature')
+        else:
+            hsig = b''
+            for i in range(parts):
+                chunk = self.call('authority_hash_signature', {'part': i})
+                if not isinstance(chunk, bytes):
+                    raise DeviceError(0, 'bad hash signature part')
+                hsig += chunk
         if hsig[:hashsig.N] != hashsig.randomizer(rdev, rho) or not hashsig.verify(hpk, rid, hsig):
             raise DeviceError(0, 'anti-exfil check failed: hash signature rejected')
         return reply, OwnerSignature(sig, hsig)

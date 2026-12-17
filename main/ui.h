@@ -79,6 +79,9 @@ typedef struct {
     gui_view_node_t* text;
 } home_menu_entry_t;
 
+// Whether QR Frame Guides (box corners) should be shown
+typedef enum { QR_GUIDE_HIDE, QR_GUIDE_SHOW } qr_guide_type_t;
+
 // Progress bar
 typedef struct {
     bool transparent;

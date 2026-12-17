@@ -75,7 +75,7 @@ export PYTHONPATH=$JADE_PATH${PYTHONPATH:+:$PYTHONPATH}
 echo "--------------------------------"
 echo "Building libjade ($MODE mode, $BUILD_TYPE)..."
 echo "--------------------------------"
-$JADE_PATH/libjade/make_libjade.sh $BUILD_TYPE --log --no-ci --display "$JADE_DISPLAY"
+$JADE_PATH/libjade/make_libjade.sh $BUILD_TYPE --log --camera --no-ci --display "$JADE_DISPLAY"
 
 if [ "$BUILD_TYPE" == "Sanitize" ]; then
     export ASAN_OPTIONS=symbolize=1:detect_leaks=0

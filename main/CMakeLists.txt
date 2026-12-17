@@ -40,7 +40,7 @@ idf_component_register(SRC_DIRS "."
                           "${qemudir}"
                           "${wallydirs}"
                           "${secpdir}"
-        PRIV_REQUIRES libwally-core libsodium esp32-rotary-encoder bootloader_support app_update nvs_flash bt autogenlang cbor esp_netif esp32_deflate driver mbedtls http_parser esp_hw_support efuse esp_eth esp_http_server esp_lcd usb vfs app_trace spi_flash
+        PRIV_REQUIRES libwally-core libsodium esp32-rotary-encoder k_quirc bootloader_support app_update nvs_flash bt autogenlang cbor esp_netif esp32_deflate cUR driver mbedtls http_parser esp_hw_support efuse esp_eth esp_http_server esp_lcd usb vfs app_trace spi_flash
         EMBED_FILES ${logo_files} ${qemu_display_file})
 
 if(CONFIG_ETH_USE_OPENETH)

@@ -49,7 +49,8 @@
 // https://github.com/richgel999/miniz with a couple of additional
 // patches for memory safety.
 #include "miniz.c"
-// Include the emulation of the o/s task/event functions
+// Include the emulation of the o/s task/event/camera functions
+#include "esp_camera.c"
 #include "esp_event.c"
 #include "task.c"
 // Include the esp32_deflate component
@@ -62,6 +63,14 @@
 #undef ESP_PLATFORM
 #include "components/esp32_deflate/deflate.c"
 
+#ifdef CONFIG_LIBJADE_CAMERA
+// qrCode decoding
+#include "components/k_quirc/src/k_quirc.c"
+#include "components/k_quirc/src/k_quirc_decode.c"
+#include "components/k_quirc/src/k_quirc_identify.c"
+#include "components/k_quirc/src/k_quirc_version.c"
+#endif
+
 // abort is mapped to __wrap_abort in the firmware. This calls jade_abort,
 // which calls __real_abort, which we implement as calling (the real) abort
 static void __real_abort(void) { abort(); }
@@ -72,6 +81,7 @@ static void __real_abort(void) { abort(); }
 static int settimeofday_no_op(const void* yv, const void* tz) { return 0; }
 #define settimeofday settimeofday_no_op
 
+#include "main/camera.h"
 #include "main/display.h"
 #include "main/gui.h"
 
@@ -236,6 +246,10 @@ void libjade_start(void)
 
 void libjade_stop(void)
 {
+#ifdef CONFIG_LIBJADE_CAMERA
+    // stop camera task (if running)
+    camera_stop();
+#endif
     // Request the firmware to stop
     // the main firmware thread branches down various code paths depending on what activity the user
     // is doing, and in some of those code paths it may be waiting for an event with no timeout.
@@ -389,6 +403,14 @@ void process_libjade_request(const cbor_msg_t* const ctx)
     } else if (IS_JADE_REQUEST("get_display_size")) {
         jade_process_reply_to_message_result(ctx, buf, sizeof(buf), &ctx->source, build_display_size_reply);
         return;
+    } else if (IS_JADE_REQUEST("set_camera_bytes")) {
+        const uint8_t* bytes = NULL;
+        size_t bytes_len = 0;
+        rpc_get_bytes_ptr("bytes", &params, &bytes, &bytes_len);
+        if (libjade_push_camera_frame(bytes, bytes_len)) {
+            jade_process_reply_to_message_ok_ex(ctx);
+            return;
+        }
     } else if (IS_JADE_REQUEST("get_nvs")) {
         uint8_t* output;
         size_t output_len;

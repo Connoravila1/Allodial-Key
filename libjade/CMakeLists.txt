@@ -75,6 +75,11 @@ if (CI)
     add_compile_options(-DCONFIG_DEBUG_UNATTENDED_CI)
 endif()
 
+option(CAMERA "Enable libjade camera support (the air-gap QR transport)" OFF)
+if (CAMERA)
+    add_compile_options(-DCONFIG_LIBJADE_CAMERA -DCONFIG_HAS_CAMERA=1)
+endif()
+
 set(JADE_DISPLAY "v2" CACHE STRING "Jade display to emulate (v1 or v2)")
 set_property(CACHE JADE_DISPLAY PROPERTY STRINGS v1 v2)
 if(JADE_DISPLAY STREQUAL "v1")
@@ -101,6 +106,8 @@ set(COMMON_INCLUDES
   ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${CMAKE_CURRENT_SOURCE_DIR}/..
   ${CMAKE_CURRENT_SOURCE_DIR}/../main
+  ${CMAKE_CURRENT_SOURCE_DIR}/../components/k_quirc/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../components/k_quirc/src
   ${CMAKE_CURRENT_SOURCE_DIR}/../components/libwally-core/upstream/include
   ${CMAKE_CURRENT_SOURCE_DIR}/../components/libwally-core/upstream
   ${CMAKE_CURRENT_SOURCE_DIR}/../components/libwally-core/upstream/src
@@ -115,9 +122,15 @@ set(COMMON_SRC
   ${IDF_PATH}/components/http_parser/http_parser.c
 )
 
+# Jade does its own payload CBOR (TinyCBOR) - only the UR transport
+# layer of the cUR component is needed
+set(UR_ENVELOPE_ONLY ON CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../components/cUR
+                 ${CMAKE_CURRENT_BINARY_DIR}/cur)
+
 # libjade.so
 add_library(jade SHARED ${COMMON_SRC})
-target_link_libraries(jade PRIVATE m z cbor_target mbedtls mbedcrypto mbedx509)
+target_link_libraries(jade PRIVATE m z ur cbor_target mbedtls mbedcrypto mbedx509)
 target_include_directories(jade PRIVATE ${COMMON_INCLUDES})
 
 # Warnings which are not useful for the textually-included firmware sources.
@@ -125,6 +138,14 @@ target_include_directories(jade PRIVATE ${COMMON_INCLUDES})
 # libjade.c inherits them.
 set_source_files_properties(libjade.c PROPERTIES COMPILE_OPTIONS
   "-Wall;-W;-Wno-format;-Wno-unused-function;-Wno-unused-parameter;-Wno-sign-compare;-Wno-missing-field-initializers;-Wno-narrowing")
+# libjade.c textually #includes the k_quirc sources (with a camera), so the QR
+# decoder is configured here rather than by components/k_quirc/CMakeLists.txt
+# (which only applies to the ESP-IDF component build).  These must stay in
+# step with the definitions that file and the top-level CMakeLists.txt set for
+# the firmware.  Attached to the source file, not a target, so any future
+# target compiling libjade.c inherits them.
+set_source_files_properties(libjade.c PROPERTIES COMPILE_DEFINITIONS
+  "K_QUIRC_ADAPTIVE_THRESHOLD;K_QUIRC_BILINEAR_THRESHOLD;K_QUIRC_THRESHOLD_GRID=6;QUIRC_FLOOD_FILL_STACK=1024")
 target_compile_definitions(jade PRIVATE LIBJADE_BUILD LIBJADE_FIRMWARE_VERSION=\"${LIBJADE_FIRMWARE_VERSION}\" CBOR_PARSER_MAX_RECURSIONS=${CBOR_MAX_RECURSIONS})
 
 # libjade selfcheck overrides - used for internal firmware unit tests.
@@ -137,14 +158,14 @@ endif()
 
 # libjade.a
 add_library(jade_static STATIC ${COMMON_SRC})
-target_link_libraries(jade_static PRIVATE m z mbedtls mbedcrypto mbedx509)
+target_link_libraries(jade_static PRIVATE m z mbedtls mbedcrypto mbedx509 ur)
 target_include_directories(jade_static PRIVATE ${COMMON_INCLUDES})
 target_compile_definitions(jade_static PRIVATE LIBJADE_BUILD LIBJADE_FIRMWARE_VERSION=\"${LIBJADE_FIRMWARE_VERSION}\" CBOR_PARSER_MAX_RECURSIONS=${CBOR_MAX_RECURSIONS})
 target_compile_definitions(jade PRIVATE CONFIG_DISPLAY_WIDTH=${JADE_DISPLAY_WIDTH} CONFIG_DISPLAY_HEIGHT=${JADE_DISPLAY_HEIGHT})
 target_compile_definitions(jade_static PRIVATE CONFIG_DISPLAY_WIDTH=${JADE_DISPLAY_WIDTH} CONFIG_DISPLAY_HEIGHT=${JADE_DISPLAY_HEIGHT})
 
 add_executable(libjade_daemon daemon.c)
-target_link_libraries(libjade_daemon PRIVATE jade_static cbor_target m z mbedtls mbedcrypto mbedx509 Threads::Threads)
+target_link_libraries(libjade_daemon PRIVATE jade_static ur cbor_target m z mbedtls mbedcrypto mbedx509 Threads::Threads)
 target_include_directories(libjade_daemon PRIVATE ${COMMON_INCLUDES})
 
 target_compile_options(jade PRIVATE -Werror=unused-result)

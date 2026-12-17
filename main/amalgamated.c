@@ -25,13 +25,22 @@ void __wrap_abort(void);
 #include "../components/libwally-core/upstream/src/amalgamation/combined.c"
 
 #include "./aes.c"
+#ifdef CONFIG_HAS_CAMERA
+#include "./airgap.c"
+#endif // CONFIG_HAS_CAMERA
 #include "./authority_hashsig.c"
 #include "./authority.c"
 #include "./authority_message.c"
 #include "./authority_pages.c"
+#ifdef CONFIG_HAS_CAMERA
+#include "./bcur.c"
+#endif // CONFIG_HAS_CAMERA
 #ifdef CONFIG_BT_ENABLED
 #include "./ble/ble.c"
 #endif // CONFIG_BT_ENABLED
+#ifdef CONFIG_HAS_CAMERA
+#include "./camera.c"
+#endif // CONFIG_HAS_CAMERA
 #include "./display.c"
 #include "./display_hw.c"
 #include "./fonts/DefaultFont.c"
@@ -69,6 +78,10 @@ void __wrap_abort(void);
 #include "./qemu/qemu_display.c"
 #include "./qemu/qemu_tcp.c"
 #endif // CONFIG_ETH_USE_OPENETH
+#ifdef CONFIG_HAS_CAMERA
+#include "./qrcode.c"
+#include "./qrscan.c"
+#endif // CONFIG_HAS_CAMERA
 #ifndef CONFIG_LIBJADE
 #include "./random.c"
 #include "./selfcheck.c"
@@ -83,11 +96,17 @@ void __wrap_abort(void);
 #include "./storage.c"
 #include "./ui/authority.c"
 #include "./ui/ble_confirm.c"
+#ifdef CONFIG_HAS_CAMERA
+#include "./ui/camera.c"
+#endif // CONFIG_HAS_CAMERA
 #include "./ui/dashboard.c"
 #include "./ui/dialogs.c"
 #include "./ui/digit_entry.c"
 #include "./ui/keyboard.c"
 #include "./ui/mnemonic.c"
+#ifdef CONFIG_HAS_CAMERA
+#include "./ui/qrmode.c"
+#endif // CONFIG_HAS_CAMERA
 #include "./utils/cbor_rpc.c"
 #include "./utils/event.c"
 #include "./utils/network.c"

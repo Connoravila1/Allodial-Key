@@ -1,5 +1,6 @@
 #ifndef AMALGAMATED_BUILD
 #include "../ble/ble.h"
+#include "../airgap.h"
 #include "../button_events.h"
 #include "../display.h"
 #include "../input.h"
@@ -53,19 +54,32 @@ typedef struct {
 } home_menu_item_t;
 
 // Menus for the HOME_SCREEN_TYPE_XXX values above
+#ifdef CONFIG_HAS_CAMERA
+#define NUM_HOME_SCREEN_MENU_ENTRIES 3
+#else
 #define NUM_HOME_SCREEN_MENU_ENTRIES 2
+#endif
 
 static const home_menu_item_t home_menu_items[HOME_SCREEN_TYPE_NUM_STATES][NUM_HOME_SCREEN_MENU_ENTRIES] = {
     // Uninitialised
     { { .symbol = "1", .text = "Set Up Jade", .btn_id = BTN_INITIALIZE },
+#ifdef CONFIG_HAS_CAMERA
+        { .symbol = "2", .text = "Air gap (QR)", .btn_id = BTN_AIRGAP },
+#endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
 
     // Initialised/Locked
     { { .symbol = "5", .text = "Ready", .btn_id = BTN_CONNECT },
+#ifdef CONFIG_HAS_CAMERA
+        { .symbol = "2", .text = "Air gap (QR)", .btn_id = BTN_AIRGAP },
+#endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } },
 
     // Active/Unlocked/Ready
     { { .symbol = "4", .text = "Session", .btn_id = BTN_SESSION },
+#ifdef CONFIG_HAS_CAMERA
+        { .symbol = "2", .text = "Air gap (QR)", .btn_id = BTN_AIRGAP },
+#endif
         { .symbol = "3", .text = "Options", .btn_id = BTN_SETTINGS } }
 };
 
@@ -313,6 +327,12 @@ static void dispatch_message(jade_process_t* process)
     JADE_LOGD("dashboard dispatching message method='%.*s'", method_len, method);
 
     // Methods available before user is authorised
+#ifdef CONFIG_HAS_CAMERA
+    if (process->ctx.source == SOURCE_QR && !airgap_method_allowed(method, method_len)) {
+        // The air-gap source is limited to the methods it needs
+        jade_process_reject_message(process, CBOR_RPC_UNKNOWN_METHOD, "Not available over QR");
+    } else
+#endif
     if (IS_METHOD("get_version_info")) {
         JADE_LOGD("Received request for version");
         process_get_version_info_request(process);
@@ -345,6 +365,16 @@ static void dispatch_message(jade_process_t* process)
         } else {
             jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "ERROR");
         }
+#ifdef CONFIG_HAS_CAMERA
+    } else if (IS_METHOD("debug_airgap_start")) {
+        // Start the air-gap loop as the home screen's entry does, for tests that cannot navigate the menu
+        if (airgap_session_active()) {
+            jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Air-gap loop already running");
+        } else {
+            airgap_start();
+            jade_process_reply_to_message_ok(process);
+        }
+#endif
     } else if (IS_METHOD("debug_clean_reset")) {
         task_function = debug_clean_reset_process;
     } else if (IS_METHOD("debug_set_mnemonic")) {
@@ -1193,6 +1223,13 @@ static void handle_btn(const int32_t btn)
         handle_settings(false);
         break;
 
+#ifdef CONFIG_HAS_CAMERA
+    case BTN_AIRGAP:
+        // Runs as a task of its own, which owns the screen until the user leaves
+        airgap_start();
+        break;
+#endif
+
     // The 'connect' screen
     case BTN_CONNECT:
         show_connect_screen = true;
@@ -1257,8 +1294,12 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
         // If the last loop did something, ensure the current dashboard screen
         // is displayed. (Doing this too eagerly can either cause unnecessary
         // screen flicker or can cause the dashboard to overwrite other screens.)
+        // (While the air-gap loop is running it owns the screen)
         if (acted) {
-            display_screen(process, act_dashboard);
+#ifdef CONFIG_HAS_CAMERA
+            if (!airgap_session_active())
+#endif
+                display_screen(process, act_dashboard);
         }
 
         // Fresh iteration
@@ -1268,7 +1309,15 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
         jade_process_load_in_message(process, false);
         if (process->ctx.cbor) {
             main_thread_action = MAIN_THREAD_ACTIVITY_MESSAGE;
+#ifdef CONFIG_HAS_CAMERA
+            const bool from_qr = process->ctx.source == SOURCE_QR;
+#endif
             dispatch_message(process);
+#ifdef CONFIG_HAS_CAMERA
+            if (from_qr) {
+                airgap_message_done();
+            }
+#endif
             acted = true;
         }
 
@@ -1331,7 +1380,11 @@ static void do_dashboard(jade_process_t* process, const keychain_t* const initia
         // if this is a temporary/emergency-restore wallet.
         if (initial_has_pin && initial_keychain && !keychain_has_temporary()) {
             if ((initial_userdata == SOURCE_SERIAL && !usb_is_powered())
-                || (initial_userdata == SOURCE_BLE && !ble_connected())) {
+                || (initial_userdata == SOURCE_BLE && !ble_connected())
+#ifdef CONFIG_HAS_CAMERA
+                || (initial_userdata == SOURCE_QR && !airgap_session_active())
+#endif
+            ) {
                 JADE_LOGI("Connection lost - clearing keychain");
                 keychain_clear();
             }
