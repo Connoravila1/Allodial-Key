@@ -111,8 +111,14 @@ python3 -m unittest tests.test_crypto     # BIP340, BIP32, BIP39, anti-exfil vec
 python3 -m unittest tests.test_message    # C and Python agree on rules and every page
 ./build/fuzz_message 1000000 1            # random requests through the page layout
 DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device   # end to end: libjade, QEMU or hardware
+DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device_statements   # the device builds sign-up, chain and contact statements; free text is refused
 ```
 
 The device tests need a debug build: they load the public test mnemonic
 (`abandon ... about`).  Never put a real seed on a debug build: its debug
-calls let the connected computer replace the seed.
+calls let the connected computer replace the seed.  A debug build says
+"DEBUG BUILD" on its home screen; for a board you will keep a seed on, build
+from `configs/sdkconfig_display_ttgo_tdisplay_release.defaults` (or the
+`..._tdisplays3procamera_release.defaults`) instead.  Those turn debug mode
+off; they do not turn on secure boot or flash encryption, which burn eFuses and
+are your decision.

@@ -52,6 +52,11 @@ static gui_view_node_t* make_home_screen_panel_item(const color_t color, home_me
 
 static const char* get_home_screen_title(const char* device_name)
 {
+#ifdef CONFIG_DEBUG_MODE
+    // A debug build (debug_set_mnemonic, test PINs, and the like) must never pass for a release one
+    (void)device_name;
+    return "DEBUG BUILD";
+#else
     // Match the status-bar title column width from make_status_bar().
     const int title_width = (CONFIG_DISPLAY_WIDTH * HOME_SCREEN_STATUS_BAR_TITLE_WIDTH_PERCENT) / 100;
 
@@ -62,6 +67,7 @@ static const char* get_home_screen_title(const char* device_name)
 
     // Remove "Jade " prefix to allow the device ID to be shown.
     return device_name + strlen("Jade ");
+#endif
 }
 
 gui_activity_t* make_home_screen_activity(const char* device_name, const char* firmware_version,

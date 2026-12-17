@@ -146,6 +146,12 @@ toolchain for your hardware. So for example for the TTGO T-Display:
 $ cp configs/sdkconfig_display_ttgo_tdisplay.defaults sdkconfig.defaults
 ```
 
+The two TTGO display configs (`..._ttgo_tdisplay` and `..._ttgo_tdisplays3procamera`) are debug builds (`CONFIG_DEBUG_MODE=y`: a test seed can be loaded
+and the home screen reads "DEBUG BUILD").  For a device that will hold a real seed use the
+matching `..._release.defaults` instead, for example
+`configs/sdkconfig_display_ttgo_tdisplay_release.defaults`.  They turn debug mode off and
+leave secure boot and flash encryption off: those burn eFuses and are the owner's decision.
+
 To build the firmware, run:
 
 ```
