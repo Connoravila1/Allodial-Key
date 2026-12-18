@@ -87,13 +87,13 @@ m / P' / w'                                wallet w
   `TH` is BIP340's tagged hash.  The name alone gives the path, so a seed
   restores every address whose name you remember, with no list.
 - Every key signs as an untweaked x-only BIP340 key.
-- **With three seeds** (section 6), each seed derives this same tree, and an
-  account holds the owner keys of all three.  The everyday key for a context
-  and generation is made from all three seeds' everyday keys there, `k1`,
-  `k2`, `k3`: the integer `TH("authority/v0/everyday3", k1 || k2 || k3)`
-  modulo the curve order (refused if zero), so one stolen seed cannot sign
-  in.  The device hands the computer all three everyday branches, and the
-  computer combines them.  With one seed the everyday key is `k1`, as before.
+- **With several seeds** (section 6), each seed derives this same tree, and
+  an account holds the owner keys of all of them.  The everyday key for a
+  context and generation is made from every seed's everyday key there, `k1`
+  to `kn`: the integer `TH("authority/v0/everyday-multi", k1 || ... || kn)`
+  modulo the curve order (refused if zero), so a thief needs every seed to
+  sign in.  The holder's software is given every everyday branch and combines
+  them.  With one seed the everyday key is `k1`, as before.
 
 Why the owner branch is non-hardened below `0'` and the everyday branch is
 hardened:
@@ -148,59 +148,77 @@ side trusts in the end.
 | Computer (everyday generation g) | The thief can sign as your everyday key until it is replaced. | The device signs, with each context's owner key, "the everyday key for this context is now the one from generation g+1" (`authority_replace`). |
 | Device | Nothing, if the PIN holds. | New device, same seed. |
 | Seed (one-seed setup) | Everything. | None, as with a stolen Bitcoin seed. |
-| One seed of three (planned) | Nothing alone. | The other two swap it out; see below. |
+| One seed of a 2-of-3 set (planned) | Nothing alone. | The other two swap it out; see below. |
 
 The replacement: `TH("authority/v0/replace", len(context) || context ||
 be32(g) || new everyday key)`, signed by the owner key.  The device derives
 the new everyday key itself, so a host cannot slip in a key of its own.
 
-### Three seeds, any two (planned, 17 December 2026)
+### Every Bitcoin arrangement (planned, 17 December 2026)
 
 Bitcoin has no fix once a lone seed leaks: whoever moves the coins first
-keeps them.  Its answer is to make one leaked paper not enough, and the usual
-form is 2-of-3 multisig.  The same carries over.
+keeps them.  What it has instead is a set of arrangements that make one
+leaked or lost secret not enough, and people pick the one that suits them.
+All of them carry over, and which one is the holder's choice.  The protocol's
+general form is a key set of `n` seeds, 1 to 15, with a threshold `m`
+(PROTOCOL.md section 2).
 
-- The device makes three seeds.  Each derives the same tree.  How they are
-  backed up is the holder's choice at setup, and a recognizer cannot tell
-  which was made:
-  - **Three papers**, each seed's words in a different place.  Losing the
-    device and a paper together still leaves two.
-  - **Two papers**, and the third seed made on the device and never shown.
-    Fewer words to keep.  A lost device leaves the two papers, which restore
-    onto a new device, make a fresh third seed and swap it in everywhere.
-    Losing the device and a paper together leaves one seed, and owner
-    actions are over.  Bitcoin avoids keys without a backup; here the third
-    is replaceable as long as two papers survive.
-  - **One paper**, the one-seed setup below.
-- At sign-up the recognizer stores three owner key pairs for the account, one
-  per seed, each the curve key plus the hash-based key.
-- Every owner action carries signatures from any two of the three.  Sign-in
-  is unchanged; it is the everyday key's job.
-- A stolen seed signs nothing alone, so there is no window in which the thief
-  can act.  A lost seed costs nothing, since the other two still do
-  everything.
-- Swapping a seed is an ordinary owner action: the other two sign "the keys
-  from this seed are now these", with the new seed's keys for that context.
-  It has to be done at every recognizer, one by one, and the computer keeps
-  the list.
-- Handing an account to someone else would be the same swap for all three,
-  to the new holder's keys; how the old holder checks keys their own device
-  did not derive is not settled (PROTOCOL.md section 5).
-- A one-seed setup stays possible and behaves like single-key Bitcoin,
-  including the race.
+| Bitcoin | Here | State |
+|---|---|---|
+| One seed | 1 of 1 | built |
+| One seed plus a BIP39 passphrase | the same, the passphrase part of the seed | Jade's passphrase support is still in the firmware; whether it reaches these keys is to be checked |
+| SLIP-39 shares, Seed XOR | backup formats for any one seed; the recognizer cannot tell | planned, device only |
+| Multisig, m of n, up to 15 | the key set's threshold | in progress |
+| Each key on its own device | several devices sign one statement, the computer collecting signatures | planned, needs registration (below) |
+| Collaborative custody (a company or a friend holds one key) | one slot held by them | follows from several devices; a choice, never required (the rule at the top of this document) |
+| Timelocked recovery (Liana), decaying multisig, inheritance | recovery keys that count once the account has gone a set time with no owner action | planned, sketched below |
+| Vaults (BIP345, proposed, not active) | key changes wait a set time and can be cancelled | planned, sketched below |
 
-What it does not change.  The device holds all three seeds behind one PIN, so
-a broken device gives up all three; Bitcoin multisig answers that with one
-seed per device, and the design leaves room for it later.  Three papers kept
-together are one seed.
+Two papers and a third seed held only by the device is also on offer, though
+Bitcoin does not usually do it: the device makes the third seed and never
+shows it.  A lost device leaves the two papers, which restore onto a new
+device, make a fresh third seed and swap it in everywhere.  Losing the device
+and a paper together leaves one seed, and owner actions are over.  Bitcoin
+avoids keys without a backup; here the third is replaceable as long as two
+papers survive.
 
-Cost.  Two dual signatures per owner action, about 19 KB of hash-based
-signature instead of 9.5 KB and roughly twice the device time; three
-hash-based keys made at sign-up.  To be measured on the LilyGO.
+**What a key set does.**  At sign-up the recognizer stores one owner key
+pair per seed, curve and hash-based, and the threshold.  Every owner action
+carries signatures from that many different slots.  Sign-in is unchanged; it
+is the everyday key's job, and the everyday key is made from all the seeds
+together (section 3), so a thief needs every seed to sign in.  With 2 of 3, a
+stolen seed signs nothing alone, so there is no window in which the thief can
+act, and a lost seed costs nothing.  Swapping a seed is an ordinary owner
+action ("the keys from this seed are now these"), done at every recognizer
+one by one from the computer's list.  One seed stays possible and behaves
+like single-key Bitcoin, including the race.
 
-A recognizer may also hold a seed swap for some days and tell the contact
-address, as a vault does (BIP345, proposed for Bitcoin, not active).
-Optional, for recognizers that want it.
+**Several devices.**  Rule 3 of the protocol has the device compose any
+statement that names a key from keys it derives.  With keys on other devices,
+or handed to another person, it cannot.  Bitcoin's answer is multisig
+registration: each device is shown the other keys once, as short
+fingerprints, and the person compares them across the screens; from then on
+the device signs only for key sets it has registered.  The same here.
+
+**Timelocked recovery.**  An account may add a recovery set: its own keys,
+threshold and a delay in days.  Its signatures count only once the
+recognizer's own record shows no owner action by the main set for that long,
+by the recognizer's own clock (Bitcoin uses block time; each recognizer here
+keeps its own).  A "still here" owner statement resets the clock, as moving
+coins resets a Bitcoin timelock.  Everyday sign-ins do not reset it, or a
+stolen everyday key could hold recovery off forever.
+
+**Delayed key changes.**  An account may ask that swaps wait a set number of
+days before they count, with notice to the contact address, and that a
+named set can cancel them in that time, as a vault's recovery key can.
+
+What it does not change.  A device that holds several seeds behind one PIN
+gives them all up if it is broken open; one seed per device answers that.
+Papers kept together are one seed.
+
+Cost.  Each extra signer adds a dual signature, about 9.5 KB of hash-based
+signature and the device time to make it, and sign-up makes one hash-based
+key per seed.  To be measured on the LilyGO.
 
 Considered and set aside: committing at sign-up to a fingerprint of the next
 owner key (pre-rotation, as in KERI).  It leaves the thief a window, and a
