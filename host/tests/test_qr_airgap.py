@@ -34,6 +34,7 @@ CTX = 'bank.example'
 UNKNOWN_METHOD = -32601
 OWNER_PUBKEY = K.owner_pubkey(SEED, 0, CTX)
 OWNER_HASH_PUBKEY = K.owner_hash_key(SEED, 0, CTX).public
+ACCOUNT = K.key_set([(OWNER_PUBKEY, OWNER_HASH_PUBKEY)], 1).hex()
 
 
 def top_left_is_green(screen: bytes) -> bool:
@@ -170,11 +171,11 @@ class QrTests(QrBase):
         rec = Recognizer(CTX)
         h = DeviceHolder(self.qdev, 0, self.qdev.get_everyday(0))
         body = h.signup(rec.info(), CTX)
-        self.assertEqual(rec.signup(body), {'ok': True})
-        acct = rec.accounts[OWNER_PUBKEY.hex()]
-        self.assertEqual(acct['hash_owner'], OWNER_HASH_PUBKEY.hex())
+        self.assertEqual(rec.signup(body), {'ok': True, 'account': ACCOUNT})
+        acct = rec.accounts[ACCOUNT]
+        self.assertEqual(acct['keys'][0]['hash'], OWNER_HASH_PUBKEY.hex())
         self.assertEqual(acct['everyday'], K.everyday_pubkey(SEED, 0, 0, CTX).hex())
-        self.assertEqual(len(bytes.fromhex(body['hash_sig'])), hs.SIG_LEN)
+        self.assertEqual(len(bytes.fromhex(body['sigs'][0]['hash_sig'])), hs.SIG_LEN)
         self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
 
     def test_signature_reply_carries_the_whole_hash_signature(self):
@@ -208,8 +209,9 @@ class QrTests(QrBase):
         new = K.everyday_pubkey(SEED, 0, 1, CTX)
         self.assertEqual(bytes.fromhex(body['everyday']), new)
         self.assertTrue(verify_owner_replace(OWNER_PUBKEY, OWNER_HASH_PUBKEY, CTX, 1, new,
-                                             bytes.fromhex(body['sig']), bytes.fromhex(body['hash_sig'])))
-        self.assertEqual(rec.accounts[OWNER_PUBKEY.hex()]['everyday'], new.hex())
+                                             bytes.fromhex(body['sigs'][0]['sig']),
+                                             bytes.fromhex(body['sigs'][0]['hash_sig'])))
+        self.assertEqual(rec.accounts[ACCOUNT]['everyday'], new.hex())
         self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
 
     def test_wrong_holder_secret_refused_and_costs_no_attempt(self):

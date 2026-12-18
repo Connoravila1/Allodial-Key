@@ -26,6 +26,8 @@ from tests.test_device import BAD_PARAMETERS, MNEMONIC, SEED, connect
 CTX = 'shop.example'
 OWNER = K.owner_pubkey(SEED, 0, CTX)
 OWNER_HASH = K.owner_hash_key(SEED, 0, CTX).public
+ACCOUNT_KEYSET = K.key_set([(OWNER, OWNER_HASH)], 1)
+ACCOUNT = ACCOUNT_KEYSET.hex()
 
 
 class DeviceStatements(unittest.TestCase):
@@ -59,7 +61,8 @@ class DeviceStatements(unittest.TestCase):
         attacker_hash = hashsig.Key(os.urandom(32))
         attacker_everyday = xonly_pubkey(os.urandom(32))
         info = self.rec.info()
-        st = P.signup_statement(attacker_everyday, attacker_hash.public, 0, bytes.fromhex(info['challenge']))
+        st = P.signup_statement(K.key_set([(OWNER, attacker_hash.public)], 1), attacker_everyday, 0,
+                               bytes.fromhex(info['challenge']))
         hc = ae_host_commit(os.urandom(32))
         e = self.refused('authority_sign', {'context': CTX, 'message': st, 'ae_host_commitment': hc})
         self.assertIn('protocol statement', e.message)
@@ -96,9 +99,9 @@ class DeviceStatements(unittest.TestCase):
         self.assertEqual(reply['everyday_pubkey'], real_everyday)
         self.assertEqual(reply['hash_pubkey'], OWNER_HASH)
         self.assertEqual(reply['pubkey'], OWNER)
-        self.assertEqual(reply['id'], message_hash(CTX, P.signup_statement(real_everyday, OWNER_HASH, 0, challenge)))
+        self.assertEqual(reply['id'], message_hash(CTX, P.signup_statement(ACCOUNT_KEYSET, real_everyday, 0, challenge)))
         self.assertNotEqual(reply['id'], message_hash(
-            CTX, P.signup_statement(attacker_everyday, attacker_hash.public, 0, challenge)))
+            CTX, P.signup_statement(K.key_set([(OWNER, attacker_hash.public)], 1), attacker_everyday, 0, challenge)))
         with self.assertRaises(DeviceError):             # the exchange is left waiting: end it
             self.dev.call('cancel')
 
@@ -109,14 +112,14 @@ class DeviceStatements(unittest.TestCase):
         challenge = bytes.fromhex(info['challenge'])
         r = self.dev.signup(CTX, 0, challenge)
         self.assertEqual((r.owner, r.hash_owner, r.everyday), (OWNER, OWNER_HASH, K.everyday_pubkey(SEED, 0, 0, CTX)))
-        st = P.signup_statement(r.everyday, r.hash_owner, 0, challenge)
+        st = P.signup_statement(K.key_set([(r.owner, r.hash_owner)], 1), r.everyday, 0, challenge)
         self.assertTrue(verify_owner_message(r.owner, r.hash_owner, CTX, st, *r.signature))
-        body = {'owner': r.owner.hex(), 'hash_owner': r.hash_owner.hex(), 'everyday': r.everyday.hex(),
-                'generation': 0, 'challenge': info['challenge'], 'sig': r.signature.sig.hex(),
-                'hash_sig': r.signature.hash_sig.hex()}
-        self.assertEqual(self.rec.signup(body), {'ok': True})
-        acct = self.rec.accounts[OWNER.hex()]
-        self.assertEqual(acct['hash_owner'], OWNER_HASH.hex())
+        body = {'keys': [{'curve': r.owner.hex(), 'hash': r.hash_owner.hex()}], 'threshold': 1,
+                'everyday': r.everyday.hex(), 'generation': 0, 'challenge': info['challenge'],
+                'sigs': [{'slot': 1, 'sig': r.signature.sig.hex(), 'hash_sig': r.signature.hash_sig.hex()}]}
+        self.assertEqual(self.rec.signup(body), {'ok': True, 'account': ACCOUNT})
+        acct = self.rec.accounts[ACCOUNT]
+        self.assertEqual(acct['keys'][0]['hash'], OWNER_HASH.hex())
 
     def test_signup_in_another_wallet_and_generation(self):
         challenge = bytes(range(16))
@@ -138,14 +141,14 @@ class DeviceStatements(unittest.TestCase):
         self.refused('authority_sign', {'context': CTX, 'message': st, 'ae_host_commitment': bytes(32)})
         h = DeviceHolder(self.dev, 0, self.dev.get_everyday(0))
         self.assertTrue(self.rec.signup(h.signup(self.rec.info(), CTX))['ok'])
-        self.assertEqual(self.rec.accounts[OWNER.hex()]['hash_owner'], OWNER_HASH.hex())
+        self.assertEqual(self.rec.accounts[ACCOUNT]['keys'][0]['hash'], OWNER_HASH.hex())
         # the owner's own actions work on the account
         self.assertTrue(self.rec.contact(h.set_contact(self.rec.info(), CTX, 'me@example.org', 1))['ok'])
-        self.assertEqual(self.rec.accounts[OWNER.hex()]['contact'], 'me@example.org')
+        self.assertEqual(self.rec.accounts[ACCOUNT]['contact'], 'me@example.org')
         self.assertTrue(self.rec.contact(h.set_contact(self.rec.info(), CTX, 'none', 2))['ok'])
-        self.assertIsNone(self.rec.accounts[OWNER.hex()]['contact'])
+        self.assertIsNone(self.rec.accounts[ACCOUNT]['contact'])
         self.assertTrue(self.rec.replace(h.replace(self.rec.info(), CTX, 1))['ok'])
-        self.assertEqual(self.rec.accounts[OWNER.hex()]['generation'], 1)
+        self.assertEqual(self.rec.accounts[ACCOUNT]['generation'], 1)
 
     def test_device_holder_full_story(self):
         h = DeviceHolder(self.dev, 0, self.dev.get_everyday(0))

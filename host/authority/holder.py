@@ -256,7 +256,8 @@ class SoftwareHolder(Holder):
         self.seeds, self.wallet, self.generation = [bytes(x) for x in seeds], wallet, generation
         self.slot_count = len(self.seeds)
         self.threshold = P.default_threshold(self.slot_count) if threshold is None else threshold
-        if not isinstance(self.threshold, int) or not 1 <= self.threshold <= self.slot_count:
+        if not isinstance(self.threshold, int) or isinstance(self.threshold, bool) \
+                or not 1 <= self.threshold <= self.slot_count:
             raise HolderError('the threshold is 1 to the number of seeds')
         self.retired = {}       # slot -> the seed a replacement retired, kept only to sign that slot's swap
         self._hash_keys = {}
@@ -292,11 +293,10 @@ class SoftwareHolder(Holder):
         """The seed that signs for a slot here: the current one, or the retired one if only that still gives
         the keys this recognizer holds for the slot."""
         rec = self.known.get(context)
-        if rec and slot in self.retired and not self._can_sign(context, slot, rec['keys'][slot - 1]):
-            old = self.retired[slot]
-            if self._keys_of(old, context) == (bytes.fromhex(rec['keys'][slot - 1]['curve']),
-                                               bytes.fromhex(rec['keys'][slot - 1]['hash'])):
-                return old
+        if rec and slot in self.retired:
+            want = (bytes.fromhex(rec['keys'][slot - 1]['curve']), bytes.fromhex(rec['keys'][slot - 1]['hash']))
+            if self._keys_of(self.seeds[slot - 1], context) != want and self._keys_of(self.retired[slot], context) == want:
+                return self.retired[slot]
         return self.seeds[slot - 1]
 
     def _can_sign(self, context, slot, stored):
