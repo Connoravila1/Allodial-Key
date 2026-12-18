@@ -47,11 +47,14 @@ software (tests only).  Chain position and (software) generation are kept in --h
   contact CONTEXT ADDRESS SEQUENCE      set the contact address ("none" removes it)
   chain CONTEXT SERIES LENGTH           register a hash chain
   signin-chain CONTEXT                  sign in with the next chain value
-  swap CONTEXT SLOT                     several seeds (or one): the seed now in SLOT replaces the one the server knows,
-                                        signed by any m current slots (the replaced seed's too, given as --old-seed
-                                        SLOT=MNEMONIC); then the everyday key is replaced, since it comes from all the
-                                        seeds.  Give --software-seed once per seed, the new seed in its slot
-  swap-all SLOT                         the same at every recognizer in the list, one by one (no --url)
+  swap CONTEXT SLOT                     one seed or several: the seed now in SLOT replaces the one the server knows,
+                                        signed by m slots, the other seeds if they are enough, else the replaced
+                                        seed too (kept on the device; in software --old-seed SLOT=MNEMONIC); then
+                                        the everyday key is replaced, since it comes from all the seeds.  Give
+                                        --software-seed once per seed, the new seed in its slot
+  swap-all SLOT                         the same at every recognizer in the list, one by one (no --url), and a
+                                        summary: each one still lacking the swap, by name, and whether the old seed
+                                        can be removed on the device
   recognizers                           the list: where this holder signed up (kept in --home with the state)
 
 Several seeds: a device that holds them needs no option here.  In software, for tests only: --software-seed
@@ -73,7 +76,7 @@ import sys
 from . import keys as K
 from . import screen
 from .device import Device, DeviceError
-from .holder import DeviceHolder, HolderError, SoftwareHolder
+from .holder import AlreadySwapped, DeviceHolder, HolderError, SoftwareHolder
 from .holder_store import HolderFileError
 from .message import MessageError, check, message_hash, verify, verify_owner_message, verify_owner_replace
 from .secp import schnorr_sign, xonly_pubkey
@@ -194,6 +197,20 @@ def swap_at(holder, client, context: str, slot: int, target: int) -> bool:
     return bool(reply.get('ok'))
 
 
+def print_swap_summary(holder, slot: int, lacking: dict):
+    """What swap-all leaves: every recognizer in the list still without the swap, by name, and whether the old
+    seed of the slot can be removed on the device.  Recognizers not in the list are not known here."""
+    if lacking:
+        print(f'{len(lacking)} of {len(holder.known)} recognizers in the list still lack the swap of seed {slot}:')
+        for context in sorted(lacking):
+            print(f'  {context}  ({lacking[context]})')
+        print(f'Keep the old seed of slot {slot} on the device: it can still sign for those.')
+    else:
+        print(f'every recognizer in the list ({len(holder.known)}) has the swap of seed {slot}.')
+        print(f'The old seed of slot {slot} can be removed on the device (Options, Remove old seed), unless some '
+              'recognizer is not in this list: it is not checked here.')
+
+
 def run_protocol(a, home: Home, store) -> int:
     if not a.url and a.cmd not in LOCAL_COMMANDS:
         raise SystemExit('this command needs --url')
@@ -280,17 +297,24 @@ def run_protocol(a, home: Home, store) -> int:
                 todo = [(c, r['url']) for c, r in sorted(holder.known.items()) if r.get('url')]
                 if not todo:
                     raise SystemExit('no recognizer with a url in the list: sign up with --url first')
-            failed = 0
+            lacking = {}        # context -> why it still lacks the swap
             for context, url in todo:
                 try:
-                    ok = swap_at(holder, Client(url), context, slot, target)
+                    if not swap_at(holder, Client(url), context, slot, target):
+                        lacking[context] = 'refused'
+                except AlreadySwapped:
+                    print(f'{context} already has the swap')
                 except (HolderError, ValueError, OSError) as e:
                     print(f'{context} refused: {e}')
-                    ok = False
-                failed += not ok
+                    lacking[context] = 'not done'
                 if holder.known.get(context, {}).get('swap_sequence'):
                     save()          # keep what was accepted, whatever happens at the next one
-            return 1 if failed else 0
+            if a.cmd == 'swap-all':
+                for context in sorted(holder.known):
+                    if context not in dict(todo):
+                        lacking[context] = 'not tried: no url'
+                print_swap_summary(holder, slot, lacking)
+            return 1 if lacking else 0
         client = Client(a.url)
         info = client.info()
         if a.cmd == 'signup':

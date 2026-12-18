@@ -623,6 +623,52 @@ class OldSeeds(unittest.TestCase):
         self.load(cur=cur, old=old)
         self.seeds[slot - 1], self.cur[slot - 1] = K.bip39_seed(words), words
 
+    def test_the_holder_signs_with_the_old_seed_until_the_swap(self):
+        h = self.make_account()
+        rec = self.rec
+        slot = 1
+        old_pair = self.keys(slot)
+        self.replace_on_device(slot, SPARE)
+        try:
+            self.assertEqual(self.dev.get_owner_keys(CTX, 0, slot, old=True), old_pair)
+            # an owner action at the recognizer, which has not been told: slot 1 signs with its old seed
+            self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+            self.assertEqual(h._use_old[CTX], {slot})
+            self.assertNotIn(slot, h._bad.get(CTX, ()))
+            # the swap: the other seeds sign it when they are enough, else the old seed does
+            body = h.swap(rec.info(), CTX, slot)
+            signers = [x['slot'] for x in body['sigs']]
+            if self.M < self.N:
+                self.assertNotIn(slot, signers)
+            else:
+                self.assertIn(slot, signers)
+            self.assertEqual((bytes.fromhex(body['curve']), bytes.fromhex(body['hash'])), self.keys(slot))
+            self.assertEqual(rec.swap(body), {'ok': True})
+            h.swap_applied(CTX, body)
+            self.assertNotIn(slot, h._use_old.get(CTX, ()))
+            # from now on the current seed signs
+            self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'none', 2))['ok'])
+            self.assertNotIn(slot, h._use_old.get(CTX, ()))
+        finally:
+            self.seeds[slot - 1], self.cur[slot - 1] = K.bip39_seed(fixed_words(slot - 1)), fixed_words(slot - 1)
+
+    def test_an_old_seed_that_does_not_match_either_sets_the_slot_aside(self):
+        h = self.make_account()
+        rec = self.rec
+        slot = 1
+        # the device now holds other seeds in slot 1 (current and old): neither is what the recognizer has
+        cur = list(self.cur)
+        cur[slot - 1] = SPARE
+        self.load(cur=cur, old={**self.old_words, slot: fixed_words(40)})
+        if self.N - 1 < self.M:
+            with self.assertRaises(HolderError):
+                h.set_contact(rec.info(), CTX, 'me@example.org', 1)
+            self.assertIn(slot, h._bad[CTX])
+        else:
+            self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+            self.assertIn(slot, h._bad[CTX])
+            self.assertNotIn(slot, h._use_old.get(CTX, ()))
+
 
 class OldOneOfOne(OldSeeds):
     N, M = 1, 1

@@ -34,6 +34,10 @@ class HolderError(ValueError):
     pass
 
 
+class AlreadySwapped(HolderError):
+    """The recognizer already holds the keys the slot's seed has now."""
+
+
 class DeviceUnavailable(HolderError):
     """An owner action needs the device and it can't be reached."""
 
@@ -155,19 +159,29 @@ class Holder:
         not yet swapped there does not)."""
         return self._slot_keys(context, slot) == (bytes.fromhex(stored['curve']), bytes.fromhex(stored['hash']))
 
-    def _signers(self, context: str) -> list:
+    def _signers(self, context: str, avoid=()) -> list:
         """The slots to sign an owner action at this recognizer: as many as its threshold, from the slots
-        whose seed gives the keys the recognizer holds for that slot."""
+        (but `avoid`) whose seed gives the keys the recognizer holds for that slot."""
         rec = self.known.get(context)
         need = rec['threshold'] if rec else self.threshold
         stored = rec['keys'] if rec else None
         if stored is not None and len(stored) != self.slot_count:
             raise HolderError('the record of this recognizer does not match the number of seeds held')
-        usable = [i for i in range(1, self.slot_count + 1) if stored is None or self._can_sign(context, i, stored[i - 1])]
+        usable = [i for i in range(1, self.slot_count + 1)
+                  if i not in avoid and (stored is None or self._can_sign(context, i, stored[i - 1]))]
         if len(usable) < need:
             raise HolderError(f'{need} seeds that match the keys this recognizer holds are needed; '
                               f'have {len(usable)}: swap the replaced seed there first, or use the other seeds')
         return usable[:need]
+
+    def _pick(self, context: str, prefer_not=()) -> list:
+        """The signers, leaving out `prefer_not` when the others are enough"""
+        try:
+            return self._signers(context, prefer_not)
+        except HolderError:
+            if not prefer_not:
+                raise
+            return self._signers(context)
 
     def signup(self, info, expect: str) -> dict:
         context = self._check_context(info, expect)
@@ -260,8 +274,9 @@ class Holder:
             raise HolderError(f'the device signs sequences up to {P.DEVICE_SEQUENCE_MAX}')
         curve, hash_pk = self._slot_keys(context, slot)
         if (rec['keys'][slot - 1]['curve'], rec['keys'][slot - 1]['hash']) == (curve.hex(), hash_pk.hex()):
-            raise HolderError(f'the recognizer already holds this seed\'s keys in slot {slot}')
-        sigs = self._swap_signed(context, slot, curve, hash_pk, sequence, self._signers(context))
+            raise AlreadySwapped(f'the recognizer already holds this seed\'s keys in slot {slot}')
+        # the replaced slot signs (with its old seed) only if the others are not enough
+        sigs = self._swap_signed(context, slot, curve, hash_pk, sequence, self._pick(context, (slot,)))
         return {'account': rec['account'], 'slot': slot, 'curve': curve.hex(), 'hash': hash_pk.hex(),
                 'sequence': sequence, 'sigs': self._sigs(sigs)}
 
@@ -376,8 +391,9 @@ class DeviceHolder(Holder):
 
     An owner action is signed by the first m slots the recognizer has no reason to doubt.  The recognizer's
     keys for the signers are expected, and a seed replaced on the device that it has not been told about
-    (a KeyMismatch from the device, before anything is signed) is set aside and the action goes to the next
-    slots, if there are m left."""
+    (a KeyMismatch from the device, before anything is signed) signs with the slot's old seed if the device
+    keeps one and its keys are the recognizer's; if not, the slot is set aside and the action goes to the next
+    slots, if there are m left.  The old seed signs only owner actions, and only for keys the recognizer holds."""
 
     def __init__(self, device, generation: int, everyday, wallet: int = 0, watchonly=None, threshold: int = None):
         super().__init__()
@@ -390,6 +406,7 @@ class DeviceHolder(Holder):
         self._m = threshold
         self._keys = {}         # (context, slot) -> owner keys the device gave
         self._bad = {}          # context -> slots the recognizer's keys do not match
+        self._use_old = {}      # context -> slots that sign with their old seed there (the keys it holds)
 
     @property
     def slot_count(self):
@@ -457,16 +474,27 @@ class DeviceHolder(Holder):
                               f'have {len(usable)}: swap the replaced seed there first, or use the other seeds')
         return usable[:need]
 
-    def _on(self, context, slots, call, avoid=()):
-        """call(slots, expect curve keys, expect hash keys), the signers moved on when the device reports keys
-        the recognizer does not hold for some of them."""
+    def _on(self, context, slots, call, prefer_not=()):
+        """call(slots, expect curve keys, expect hash keys, old slots), the signers moved on when the device
+        reports keys the recognizer does not hold for some of them: a slot's old seed is tried first, if the
+        device has one, and then the slot is set aside."""
         while True:
             pairs = [self._stored(context, s) for s in slots]
+            used = self._use_old.get(context, set())
             try:
-                return call(slots, [c for c, _ in pairs], [h for _, h in pairs])
+                return call(slots, [c for c, _ in pairs], [h for _, h in pairs], tuple(s for s in slots if s in used))
             except KeyMismatch as e:
-                self._bad.setdefault(context, set()).update(slots[i] for i in e.signers)
-                slots = self._signers(context, avoid)
+                have = None
+                for s in (slots[i] for i in e.signers):
+                    if s not in used and s not in self._bad.get(context, ()):
+                        have = self.device.key_set_info()[3] if have is None else have
+                    if s in used or s not in (have or ()):
+                        used.discard(s)
+                        self._bad.setdefault(context, set()).add(s)
+                    else:
+                        used.add(s)
+                self._use_old[context] = used
+                slots = self._pick(context, prefer_not)
 
     @staticmethod
     def _each(slots, out):
@@ -481,16 +509,16 @@ class DeviceHolder(Holder):
     def swap_applied(self, context, body):
         super().swap_applied(context, body)
         self._bad.get(context, set()).discard(body['slot'])
+        self._use_old.get(context, set()).discard(body['slot'])
 
     def _swap_signed(self, context, slot, curve, hash_pk, sequence, slots):
-        # the replaced slot's old seed is not on the device any more: it cannot be among the signers
-        slots = self._signers(context, avoid=(slot,))
-
-        def call(sl, ec, eh):
+        # (the signers are the other seeds if they are enough; the replaced slot signs with its old seed only
+        # when it must: a key set that needs every seed, one seed)
+        def call(sl, ec, eh, old):
             out = self.device.swap(context, slot, curve, hash_pk, sequence, self.wallet, expect_pubkey=ec,
-                                   expect_hash_pubkey=eh, slots=sl)
+                                   expect_hash_pubkey=eh, slots=sl, old=old)
             return self._each(sl, out)
-        return self._on(context, slots, call, avoid=(slot,))
+        return self._on(context, slots, call, prefer_not=(slot,))
 
     def _signup_signed(self, context, challenge, slots):
         info = (self.slot_count, self.threshold)
@@ -506,9 +534,9 @@ class DeviceHolder(Holder):
     def _chain_signed(self, context, series, length, slots):
         mine = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
 
-        def call(sl, ec, eh):
+        def call(sl, ec, eh, old):
             anchor, s = self.device.chain(context, self._gen(context), series, length, self.wallet, expect_pubkey=ec,
-                                          expect_hash_pubkey=eh, slots=sl)
+                                          expect_hash_pubkey=eh, slots=sl, old=old)
             return anchor, self._each(sl, s)
         anchor, sigs = self._on(context, slots, call)
         if anchor != mine:
@@ -516,15 +544,15 @@ class DeviceHolder(Holder):
         return anchor, sigs
 
     def _contact_signed(self, context, address, sequence, slots):
-        def call(sl, ec, eh):
+        def call(sl, ec, eh, old):
             return self._each(sl, self.device.contact(context, address, sequence, self.wallet, expect_pubkey=ec,
-                                                      expect_hash_pubkey=eh, slots=sl))
+                                                      expect_hash_pubkey=eh, slots=sl, old=old))
         return self._on(context, slots, call)
 
     def _owner_replace(self, context, generation, slots):
-        def call(sl, ec, eh):
+        def call(sl, ec, eh, old):
             new, s = self.device.replace(context, generation, self.wallet, expect_pubkey=ec, expect_hash_pubkey=eh,
-                                         slots=sl)
+                                         slots=sl, old=old)
             return new, self._each(sl, s)
         return self._on(context, slots, call)
 
