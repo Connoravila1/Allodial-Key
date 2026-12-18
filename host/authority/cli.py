@@ -160,6 +160,14 @@ def everyday(store, wallet: int):
     return d['generation'], branches[0][0], branches[0][1]
 
 
+def everyday_all(store, wallet):
+    """The kept everyday branches of a holder with one seed or several: (generation, [(chain code, private key)])."""
+    d = get_everyday(store, wallet)
+    if d is None:
+        raise SystemExit(f'no everyday branch of wallet {wallet} in {store.describe()}: fetch it from the device first')
+    return d['generation'], record_branches(d)
+
+
 def everyday_record(wallet: int, generation: int, cc: bytes, k: bytes) -> dict:
     return secret_everyday_record(wallet, generation, [(cc, k)])
 
@@ -219,9 +227,14 @@ def run_protocol(a, home: Home, store) -> int:
             name = f'protocol-{w}.json'
             state = home.load_optional(name)
             if a.cmd != 'recognizers':
-                g, cc, k = everyday(store(), w)
+                g, branches = everyday_all(store(), w)
                 wo = home.watchonly(w) if os.path.exists(home._file(f'watchonly-{w}.json')) else None
-                holder = DeviceHolder(lambda: connect(a.device), g, (cc, k), w, wo)
+                holder = DeviceHolder(lambda: connect(a.device), g, branches, w, wo)
+                # the branches kept for the generations the recognizers are at (a replaced seed leaves them)
+                for kg in state.get('kept_generations', []):
+                    d = get_everyday(store(), f'{w}-{kg}')
+                    if d is not None:
+                        holder.kept[kg] = record_branches(d)
                 if a.cmd not in ('signin', 'signin-chain'):
                     print('Approve on the device each page it shows.')
         if a.cmd == 'recognizers':
@@ -243,8 +256,19 @@ def run_protocol(a, home: Home, store) -> int:
                 for g in set(state.get('kept_generations', [])) - set(holder.kept):
                     store().delete('everyday', f'{w}-{g}')       # no recognizer is at it any more
                 out['kept_generations'] = sorted(holder.kept)
-            elif a.cmd == 'replace':
-                put_everyday(store(), w, everyday_record(w, holder.generation, *holder.everyday))
+            else:
+                if a.cmd == 'replace':
+                    put_everyday(store(), w, secret_everyday_record(w, holder.generation, holder.kept[holder.generation]))
+                # the other generations in use, as for a software holder
+                others = {g: b for g, b in holder.kept.items() if g != holder.generation}
+                for g, branches in others.items():
+                    rec = secret_everyday_record(w, g, branches)
+                    if get_everyday(store(), f'{w}-{g}') != rec:
+                        put_everyday(store(), f'{w}-{g}', rec)
+                for g in set(state.get('kept_generations', [])) - set(others):
+                    store().delete('everyday', f'{w}-{g}')
+                if others or state.get('kept_generations'):
+                    out['kept_generations'] = sorted(others)
             home.save(name, out)
 
         if a.cmd in ('swap', 'swap-all'):
@@ -324,9 +348,11 @@ def main(argv=None):
     sub.add_parser('move-to-keyring')
     sub.add_parser('remove-holder').add_argument('id_hex')
     sub.add_parser('test-seed')
-    sub.add_parser('watchonly')
+    sub.add_parser('watchonly').add_argument('--slot', type=int, default=1, help='the seed (default 1)')
     sub.add_parser('everyday').add_argument('generation', type=int)
-    sub.add_parser('pubkey').add_argument('context')
+    s = sub.add_parser('pubkey')
+    s.add_argument('context')
+    s.add_argument('--slot', type=int, default=1, help='the seed (default 1)')
     s = sub.add_parser('sign')
     s.add_argument('context')
     s.add_argument('message')
@@ -461,44 +487,61 @@ def main(argv=None):
                 dev.debug_set_mnemonic(TEST_MNEMONIC)
                 print('test seed loaded (public mnemonic: never use for anything real)')
             elif a.cmd == 'watchonly':
-                show(screen.pages(screen.WATCHONLY, wallet=w))
-                cc, pk = dev.get_watchonly(w)
-                home.save(f'watchonly-{w}.json', {'wallet': w, 'chain_code': cc.hex(), 'pubkey': pk.hex()})
-                print(f'kept in {home.path}: watch-only key of wallet {w}')
+                n, m, _ = dev.key_set_info()
+                show(screen.pages(screen.WATCHONLY, wallet=w, slots=n, slot=a.slot))
+                cc, pk = dev.get_watchonly(w, a.slot)
+                if a.slot == 1:
+                    home.save(f'watchonly-{w}.json', {'wallet': w, 'chain_code': cc.hex(), 'pubkey': pk.hex()})
+                    print(f'kept in {home.path}: watch-only key of wallet {w}')
+                else:
+                    print(f'seed {a.slot} of {n}: chain code {cc.hex()}  key {pk.hex()}  (only seed 1\'s is kept)')
             elif a.cmd == 'everyday':
-                show(screen.pages(screen.EVERYDAY, wallet=w, generation=a.generation))
-                cc, k = dev.get_everyday(a.generation, w)
-                put_everyday(store(), w, everyday_record(w, a.generation, cc, k))
+                n, m, _ = dev.key_set_info()
+                show(screen.pages(screen.EVERYDAY, wallet=w, generation=a.generation, slots=n))
+                put_everyday(store(), w, secret_everyday_record(w, a.generation,
+                                                                dev.get_everyday_branches(a.generation, w)))
                 print(f'kept in {store().describe()}: everyday branch of wallet {w}, generation {a.generation}')
             elif a.cmd == 'pubkey':
-                show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context))
-                pk, hpk = dev.get_owner_keys(a.context, w)
+                n, m, _ = dev.key_set_info()
+                show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context, slots=n, slot=a.slot))
+                pk, hpk = dev.get_owner_keys(a.context, w, a.slot)
                 print(f'owner     {pk.hex()}')
                 print(f'hash key  {hpk.hex()}')
             elif a.cmd == 'sign':
                 check(a.context, a.message)
+                n, m, _ = dev.key_set_info()
+                signers = tuple(range(1, m + 1))
                 show(screen.pages(screen.SIGN, wallet=w, context=a.context, message=a.message,
-                                  hash32=message_hash(a.context, a.message)) or [])
+                                  hash32=message_hash(a.context, a.message), slots=n, threshold=m,
+                                  signers=signers) or [])
                 expect = None
                 if os.path.exists(home._file(f'watchonly-{w}.json')):
                     expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
-                sig = dev.sign(a.context, a.message, w, expect_pubkey=expect)
-                out = home.save_bytes('owner-signature.hashsig', sig.hash_sig)
-                print(f'signature {sig.sig.hex()}  (anti-exfil checked'
-                      f'{", owner key matches the watch-only key" if expect else ""})')
-                print(f'hash signature ({len(sig.hash_sig)} bytes, checked) in {out}')
+                sigs = dev.sign(a.context, a.message, w, expect_pubkey=[expect] + [None] * (m - 1) if expect else None,
+                                slots=signers)
+                for slot, sig in zip(signers, sigs if isinstance(sigs, list) else [sigs]):
+                    out = home.save_bytes('owner-signature.hashsig' if m == 1 else f'owner-signature-{slot}.hashsig',
+                                          sig.hash_sig)
+                    print(f'{f"seed {slot} " if m > 1 else ""}signature {sig.sig.hex()}  (anti-exfil checked'
+                          f'{", owner key matches the watch-only key" if expect and slot == 1 else ""})')
+                    print(f'hash signature ({len(sig.hash_sig)} bytes, checked) in {out}')
             elif a.cmd == 'replace':
                 expect = None
                 if os.path.exists(home._file(f'watchonly-{w}.json')):
                     expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
+                n, m, _ = dev.key_set_info()
+                signers = tuple(range(1, m + 1))
                 show(screen.pages(screen.REPLACE, wallet=w, generation=a.generation, context=a.context,
-                                  hash32=b'\0' * 4) or [])
+                                  hash32=b'\0' * 4, slots=n, threshold=m, signers=signers) or [])
                 print('(the ID is the replacement\'s hash; the device computes it)')
-                new, sig = dev.replace(a.context, a.generation, w, expect_pubkey=expect)
-                out = home.save_bytes('replace-signature.hashsig', sig.hash_sig)
+                new, sigs = dev.replace(a.context, a.generation, w,
+                                        expect_pubkey=[expect] + [None] * (m - 1) if expect else None, slots=signers)
                 print(f'new everyday key {new.hex()}  (generation {a.generation})')
-                print(f'signature        {sig.sig.hex()}  (anti-exfil checked)')
-                print(f'hash signature   ({len(sig.hash_sig)} bytes, checked) in {out}')
+                for slot, sig in zip(signers, sigs if isinstance(sigs, list) else [sigs]):
+                    out = home.save_bytes('replace-signature.hashsig' if m == 1 else f'replace-signature-{slot}.hashsig',
+                                          sig.hash_sig)
+                    print(f'{f"seed {slot} " if m > 1 else ""}signature {sig.sig.hex()}  (anti-exfil checked)')
+                    print(f'hash signature   ({len(sig.hash_sig)} bytes, checked) in {out}')
     except (DeviceError, MessageError, HolderError, HolderFileError, SecretStoreError, ValueError, OSError) as e:
         print(f'refused: {e}')
         return 1

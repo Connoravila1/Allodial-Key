@@ -1,6 +1,7 @@
 // The statements the device composes (main/authority_message.c), and the check that
 // authority_sign refuses a free-text message that begins like one.  One request per line:
-//   signup <everyday hex> <hash hex> <generation> <challenge hex>
+//   signup <key set hex> <everyday hex> <generation> <challenge hex>
+//   swap <slot> <curve hex> <hash hex> <sequence>
 //   chain <generation> <series> <anchor hex> <length>
 //   contact <address hex or -> <sequence>          ("-": remove the contact address)
 //   start <message hex>
@@ -33,6 +34,11 @@ int main(void)
             n = cl == AUTH_CHALLENGE_LEN ? auth_signup_statement(out, sizeof(out), (const uint8_t*)a,
                     (const uint8_t*)b, (uint32_t)strtoul(f[3], NULL, 10), (const uint8_t*)c)
                                          : 0;
+        } else if (!strcmp(f[0], "swap")) {
+            unhex(f[2], strlen(f[2]), a, sizeof(a));
+            unhex(f[3], strlen(f[3]), b, sizeof(b));
+            n = auth_swap_statement(out, sizeof(out), (uint32_t)strtoul(f[1], NULL, 10), (const uint8_t*)a,
+                (const uint8_t*)b, (uint32_t)strtoul(f[4], NULL, 10));
         } else if (!strcmp(f[0], "chain")) {
             unhex(f[3], strlen(f[3]), a, sizeof(a));
             n = auth_chain_statement(out, sizeof(out), (uint32_t)strtoul(f[1], NULL, 10),

@@ -624,28 +624,35 @@ class HolderRules(Base):
         with self.assertRaises(HolderError):
             h.set_contact(rec.info(), CTX, 'a@b.example', 1)
 
-    def test_device_only_swaps_with_a_device_request(self):
+    def test_device_swap_needs_a_change_and_a_record(self):
         from authority.holder import DeviceHolder
-        h = DeviceHolder(lambda: None, 0, (bytes(32), bytes(32)))
+        h = DeviceHolder(lambda: None, 0, (bytes(32), bytes(32)), threshold=1)
         h.known[CTX] = {'account': '00' * 32, 'threshold': 1, 'swap_sequence': 0,
                         'keys': [{'curve': '11' * 32, 'hash': '22' * 32}]}
-        h._keys[CTX] = (b'\x33' * 32, b'\x44' * 32)
+        h._keys[(CTX, 1)] = (b'\x11' * 32, b'\x22' * 32)       # the device's keys are the ones the recognizer holds
         with self.assertRaises(HolderError):
             h.swap({'context': CTX, 'challenge': '00' * 16}, CTX, 1)
+        with self.assertRaises(HolderError):                  # a slot the device does not have
+            h.swap({'context': CTX, 'challenge': '00' * 16}, CTX, 2)
+        with self.assertRaises(HolderError):                  # no record of an account there
+            h.swap({'context': 'other.example', 'challenge': '00' * 16}, 'other.example', 1)
 
     def test_device_client_takes_slots_it_has(self):
         from authority.device import Device, signing_slots
         from authority.message import MessageError
         self.assertEqual(signing_slots((1,)), (1,))
         self.assertEqual(signing_slots([1]), (1,))
-        for bad in ((2,), (1, 2), (), None, 1):
+        self.assertEqual(signing_slots((3, 1)), (3, 1))
+        self.assertEqual(signing_slots(range(15, 0, -1) if False else tuple(range(15, 0, -1))), tuple(range(15, 0, -1)))
+        for bad in ((), None, 1, (1, 1), (0,), (16,), (True,), 'a', (1.0,), (-1,), tuple(range(1, 17))):
             with self.assertRaises(MessageError):
                 signing_slots(bad)
         dev = Device.__new__(Device)
-        for call in (lambda: dev.contact(CTX, 'a@b.example', 1, slots=(1, 2)),
-                     lambda: dev.replace(CTX, 1, slots=(2,)),
-                     lambda: dev.chain(CTX, 0, 1, 3, slots=(1, 2)),
-                     lambda: dev.signup(CTX, 0, bytes(16), slots=(3,))):
+        for call in (lambda: dev.contact(CTX, 'a@b.example', 1, slots=(1, 1)),
+                     lambda: dev.replace(CTX, 1, slots=(2, 2)),
+                     lambda: dev.chain(CTX, 0, 1, 3, slots=(0,)),
+                     lambda: dev.signup(CTX, 0, bytes(16), slots=(3, 3), key_set_info=(3, 2)),
+                     lambda: dev.sign(CTX, 'hello', slots=(1, 17))):
             with self.assertRaises(MessageError):
                 call()
 

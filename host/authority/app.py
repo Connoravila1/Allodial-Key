@@ -306,7 +306,7 @@ def software_app(mnemonic, wallet: int = 0, threshold: int = None) -> HolderApp:
 
 def device_app(spec: str, home: str, wallet: int = 0, store=None) -> HolderApp:
     """The app on a device.  `store` keeps the everyday key (default: files in `home`)."""
-    from .cli import Home, connect, everyday
+    from .cli import Home, connect, everyday_all
     from .holder import DeviceHolder
     from .secret_store import FileStore
     h = Home(home)
@@ -315,9 +315,9 @@ def device_app(spec: str, home: str, wallet: int = 0, store=None) -> HolderApp:
     name = f'protocol-{wallet}.json'    # the state file of the CLI: the account at each recognizer is kept there
 
     def make():
-        g, cc, k = everyday(store, wallet)
+        g, branches = everyday_all(store, wallet)
         wo = h.watchonly(wallet) if os.path.exists(h._file(f'watchonly-{wallet}.json')) else None
-        holder = DeviceHolder(lambda: connect(spec), g, (cc, k), wallet, wo)
+        holder = DeviceHolder(lambda: connect(spec), g, branches, wallet, wo)
         holder.known = h.load_optional(name).get('recognizers', {})
 
         def close():

@@ -159,6 +159,25 @@ static void emit_wallet(walk_t* w, const char* title, const uint32_t wallet)
     }
 }
 
+// "m of n seeds sign:" and which, five to a line: "1 3", "1 2 3 4 5\n6 7".  Only with more than one seed.
+static void emit_signers(walk_t* w, const char* title, const auth_request_t* r)
+{
+    if (r->slots < 2) {
+        return;
+    }
+    char body[AUTH_PAGE_BODY_MAX + 1];
+    int len = snprintf(body, sizeof(body), "%u of %u seeds sign:", (unsigned)r->threshold, (unsigned)r->slots);
+    for (size_t i = 0; i < r->signer_count && len > 0 && (size_t)len < sizeof(body); ++i) {
+        len += snprintf(body + len, sizeof(body) - (size_t)len, "%s%u", i % 5 == 0 ? "\n" : " ", (unsigned)r->signers[i]);
+    }
+    if (len <= 0 || (size_t)len >= sizeof(body)) {
+        w->overflow = true;
+        put_page(w, title, "", 0);
+        return;
+    }
+    put_page(w, title, body, (size_t)len);
+}
+
 static void walk(walk_t* w, const auth_request_t* r)
 {
     char id[9] = "00000000";
@@ -169,18 +188,23 @@ static void walk(walk_t* w, const auth_request_t* r)
     case AUTH_REQ_SHARE_KEY:
         emit_value(w, "Share Key", "Share key for", r->context, r->context_len);
         emit_wallet(w, "Share Key", r->wallet);
+        if (r->slots > 1) {
+            emit(w, "Share Key", "Key of seed #%u\nof %u", (unsigned)r->slot, (unsigned)r->slots);
+        }
         emit(w, "Confirm", "Share this key?");
         return;
     case AUTH_REQ_SIGN:
         emit_value(w, "Sign", "Sign for", r->context, r->context_len);
         emit_wallet(w, "Sign", r->wallet);
         emit_value(w, "Message", "Message", r->message, r->message_len);
+        emit_signers(w, "Signing", r);
         emit(w, "Confirm", "Sign this message?\nID %s", id);
         return;
     case AUTH_REQ_REPLACE:
         emit_value(w, "Replace Key", "Replace for", r->context, r->context_len);
         emit_wallet(w, "Replace Key", r->wallet);
         emit(w, "Replace Key", "New everyday key,\ngeneration:\n#%u", (unsigned)r->generation);
+        emit_signers(w, "Signing", r);
         emit(w, "Confirm", "Replace the key?\nID %s", id);
         return;
     case AUTH_REQ_SIGNUP: {
@@ -191,7 +215,11 @@ static void walk(walk_t* w, const auth_request_t* r)
         emit_value(w, "Sign Up", "Create an account at", r->context, r->context_len);
         emit_wallet(w, "Sign Up", r->wallet);
         emit(w, "Sign Up", "Everyday key\ngeneration #%u", (unsigned)r->generation);
+        if (r->slots > 1) {
+            emit(w, "Sign Up", "Account keys:\n%u seeds,\n%u needed", (unsigned)r->slots, (unsigned)r->threshold);
+        }
         emit_value(w, "Challenge", "Challenge", chal, strlen(chal));
+        emit_signers(w, "Signing", r);
         emit(w, "Confirm", "Create the account?\nID %s", id);
         return;
     }
@@ -200,6 +228,7 @@ static void walk(walk_t* w, const auth_request_t* r)
         emit_wallet(w, "Sign-in Chain", r->wallet);
         emit(w, "Sign-in Chain", "Series #%u,\nlength %u,\neveryday key\ngeneration #%u", (unsigned)r->series,
             (unsigned)r->length, (unsigned)r->generation);
+        emit_signers(w, "Signing", r);
         emit(w, "Confirm", "Register the chain?\nID %s", id);
         return;
     case AUTH_REQ_CONTACT:
@@ -210,25 +239,87 @@ static void walk(walk_t* w, const auth_request_t* r)
             emit_value(w, "Contact", "Address", r->address, r->address_len);
         }
         emit(w, "Contact", "Sequence #%u", (unsigned)r->sequence);
+        emit_signers(w, "Signing", r);
         emit(w, "Confirm", "%s?\nID %s", r->address ? "Set the address" : "Remove the address", id);
         return;
+    case AUTH_REQ_SWAP:
+        {
+            char head[32];
+            snprintf(head, sizeof(head), "Replace seed #%u at", (unsigned)r->slot);
+            emit_value(w, "Replace Seed", head, r->context, r->context_len);
+        }
+        emit_wallet(w, "Replace Seed", r->wallet);
+        emit(w, "Replace Seed", "Sequence #%u", (unsigned)r->sequence);
+        emit_signers(w, "Signing", r);
+        emit(w, "Confirm", "Replace the seed?\nID %s", id);
+        return;
     case AUTH_REQ_WATCHONLY:
-        emit(w, "Watch-only", "Share the watch-only\nkey of wallet\n#%u?", (unsigned)r->wallet);
+        if (r->slots > 1) {
+            emit(w, "Watch-only", "Share the watch-only\nkey of seed #%u\nof %u, wallet\n#%u?", (unsigned)r->slot,
+                (unsigned)r->slots, (unsigned)r->wallet);
+        } else {
+            emit(w, "Watch-only", "Share the watch-only\nkey of wallet\n#%u?", (unsigned)r->wallet);
+        }
         emit(w, "Confirm", "It can make your\naddresses but\ncannot sign.\nShare it?");
         return;
     case AUTH_REQ_EVERYDAY:
         emit(w, "Everyday Key", "Give this computer\nthe everyday key of\nwallet #%u,\ngeneration:\n#%u?",
             (unsigned)r->wallet, (unsigned)r->generation);
+        if (r->slots > 1) {
+            emit(w, "Everyday Key", "%u keys, one for\neach seed: all\nare needed to\nsign as you", (unsigned)r->slots);
+        }
         emit(w, "Confirm", "It can sign as you\nuntil the key is\nreplaced.\nGive it?");
         return;
     }
     w->overflow = true; // unknown kind
 }
 
+// With a key set of more than one seed, a request that signs names exactly m distinct slots of 1 to n
+static bool signers_ok(const auth_request_t* r)
+{
+    if (r->slots < 2) {
+        return true;
+    }
+    if (r->slots > AUTH_SLOTS_MAX || r->threshold < 1 || r->threshold > r->slots || r->signer_count != r->threshold) {
+        return false;
+    }
+    for (size_t i = 0; i < r->signer_count; ++i) {
+        if (r->signers[i] < 1 || r->signers[i] > r->slots) {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (r->signers[j] == r->signers[i]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool request_ok(const auth_request_t* r)
 {
     if (!r) {
         return false;
+    }
+    switch (r->kind) {
+    case AUTH_REQ_SIGN:
+    case AUTH_REQ_REPLACE:
+    case AUTH_REQ_SIGNUP:
+    case AUTH_REQ_CHAIN:
+    case AUTH_REQ_CONTACT:
+    case AUTH_REQ_SWAP:
+        if (!signers_ok(r)) {
+            return false;
+        }
+        break;
+    case AUTH_REQ_SHARE_KEY:
+    case AUTH_REQ_WATCHONLY:
+        if (r->slots > 1 && (r->slot < 1 || r->slot > r->slots)) {
+            return false;
+        }
+        break;
+    default:
+        break;
     }
     switch (r->kind) {
     case AUTH_REQ_SIGN:
@@ -239,6 +330,8 @@ static bool request_ok(const auth_request_t* r)
         return r->context != NULL;
     case AUTH_REQ_SIGNUP:
         return r->context && r->challenge;
+    case AUTH_REQ_SWAP:
+        return r->context && r->slots >= 1 && r->slot >= 1 && r->slot <= r->slots;
     case AUTH_REQ_CONTACT:
         return r->context && (!r->address || r->address_len);
     case AUTH_REQ_WATCHONLY:

@@ -29,6 +29,7 @@ typedef enum {
     AUTH_REQ_SIGNUP, // owner signature creating an account at context, with the everyday key of generation g
     AUTH_REQ_CHAIN, // owner signature registering a sign-in chain at context
     AUTH_REQ_CONTACT, // owner signature setting or removing the contact address at context
+    AUTH_REQ_SWAP, // owner signature putting the keys of the seed now in a slot in place of its old ones at context
 } auth_req_kind_t;
 
 typedef struct {
@@ -46,6 +47,14 @@ typedef struct {
     uint32_t sequence; // CONTACT
     const char* address; // CONTACT: NULL removes the contact address
     size_t address_len;
+    // The key set (docs/DESIGN.md).  With 'slots' (n) 1 or 0 these are not shown and a request reads as it
+    // always has; with more, every request that signs says "m of n" and which seeds sign, SHARE_KEY and
+    // WATCHONLY say which seed, EVERYDAY says it gives one branch per seed
+    uint8_t slots; // n
+    uint8_t threshold; // m
+    uint8_t slot; // SHARE_KEY, WATCHONLY, SWAP: the seed's slot (1 to n)
+    uint8_t signers[AUTH_SLOTS_MAX]; // the slots that sign, in order
+    uint8_t signer_count;
 } auth_request_t;
 
 // Number of pages, 0 if any page cannot be shown in full (the device then refuses)

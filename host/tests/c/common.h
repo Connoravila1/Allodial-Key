@@ -86,6 +86,11 @@ static inline const char* value_heading(const auth_request_t* r)
         return "Register a sign-in chain at";
     case AUTH_REQ_CONTACT:
         return r->address ? "Set contact address at" : "Remove contact address at";
+    case AUTH_REQ_SWAP: {
+        static char head[40];
+        snprintf(head, sizeof(head), "Replace seed #%u at", (unsigned)r->slot);
+        return head;
+    }
     default:
         return NULL;
     }

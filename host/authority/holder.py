@@ -25,6 +25,7 @@ import os
 from . import hashsig
 from . import keys as K
 from . import protocol as P
+from .device import KeyMismatch
 from .message import context_valid, message_hash
 from .secp import schnorr_sign, xonly_pubkey
 
@@ -360,23 +361,53 @@ class SoftwareHolder(Holder):
 
 class DeviceHolder(Holder):
     """Owner actions on the device (device.Device); everyday signatures and
-    chains in software from the everyday branch the device gave this computer.
-    The device holds one seed (slot 1), so this is a one-seed account.
+    chains in software from the everyday branches the device gave this computer.
+    The device holds n seeds (1 to 15) and signs with m of them: `everyday` is the branch it gave for
+    `generation` ((chain code, private key), or a list of them, one per seed in slot order), which also says n,
+    and the threshold m is `threshold` or what the device says when it is first used.
     `device` is a Device, or a function that opens one: that is called on the
     first owner action only, so sign-in works with no device reachable if
     this holder knows the account (`known`, kept by the caller from the
-    sign-up: the account is named by the hash-based key too, which only the
+    sign-up: the account is named by the hash-based keys too, which only the
     device can derive).
     `close()` closes a device this holder opened.
-    `watchonly` (chain code, public key), if given, lets an owner action
-    check the owner key against the watch-only key."""
+    `watchonly` (chain code, public key of slot 1), if given, lets an owner action
+    check the owner key against the watch-only key.
 
-    def __init__(self, device, generation: int, everyday, wallet: int = 0, watchonly=None):
+    An owner action is signed by the first m slots the recognizer has no reason to doubt.  The recognizer's
+    keys for the signers are expected, and a seed replaced on the device that it has not been told about
+    (a KeyMismatch from the device, before anything is signed) is set aside and the action goes to the next
+    slots, if there are m left."""
+
+    def __init__(self, device, generation: int, everyday, wallet: int = 0, watchonly=None, threshold: int = None):
         super().__init__()
         self._device, self.wallet, self.generation = device, wallet, generation
-        self.everyday = everyday
+        branches = [everyday] if isinstance(everyday, tuple) and len(everyday) == 2 and isinstance(
+            everyday[0], (bytes, bytearray)) else list(everyday)
+        self.kept[generation] = [(bytes(c), bytes(k)) for c, k in branches]
         self.watchonly = watchonly
-        self._keys = {}
+        self._n = len(branches)
+        self._m = threshold
+        self._keys = {}         # (context, slot) -> owner keys the device gave
+        self._bad = {}          # context -> slots the recognizer's keys do not match
+
+    @property
+    def slot_count(self):
+        return self._n
+
+    @property
+    def threshold(self):
+        if self._m is None:
+            n, m, _ = self.device.key_set_info()
+            if n != self._n:
+                raise HolderError(f'the device holds {n} seeds but this computer has {self._n} everyday branches')
+            self._m = m
+        return self._m
+
+    @property
+    def everyday(self):
+        b = self.kept[self.generation]
+        return b[0] if len(b) == 1 else b
 
     @property
     def device(self):
@@ -391,68 +422,121 @@ class DeviceHolder(Holder):
         if self._device is not None and not callable(self._device):
             self._device.close()
 
-    def _owner_keys(self, context):
-        if context not in self._keys:
-            self._keys[context] = self.device.get_owner_keys(context, self.wallet)
-        return self._keys[context]
-
     def _slot_keys(self, context, slot):
-        return self._owner_keys(context)
+        if (context, slot) not in self._keys:
+            self._keys[(context, slot)] = self.device.get_owner_keys(context, self.wallet, slot)
+        return self._keys[(context, slot)]
 
     def _owner_pubkey(self, context):
-        if context not in self._keys and self.watchonly:
+        if (context, 1) not in self._keys and self.watchonly:
             return K.owner_pubkey_from_watchonly(*self.watchonly, context)
-        return self._owner_keys(context)[0]
+        return self._slot_keys(context, 1)[0]
 
     def _owner_sign(self, context, slots, statement):
         raise HolderError('the device signs a statement of the protocol only through its own request')
 
-    def _signers(self, context):
-        return [1]      # the device is the one slot
+    def _stored(self, context, slot):
+        """(curve, hash key) the recognizer holds for a slot, from the record, else (watch-only key, None)"""
+        rec = self.known.get(context)
+        if rec:
+            k = rec['keys'][slot - 1]
+            return bytes.fromhex(k['curve']), bytes.fromhex(k['hash'])
+        if slot == 1 and (context, 1) not in self._keys and self.watchonly:
+            return K.owner_pubkey_from_watchonly(*self.watchonly, context), None
+        return self._keys.get((context, slot), (None, None))
+
+    def _signers(self, context, avoid=()):
+        rec = self.known.get(context)
+        need = rec['threshold'] if rec else self.threshold
+        if rec and len(rec['keys']) != self.slot_count:
+            raise HolderError('the record of this recognizer does not match the number of seeds held')
+        bad = self._bad.get(context, set()) | set(avoid)
+        usable = [i for i in range(1, self.slot_count + 1) if i not in bad]
+        if len(usable) < need:
+            raise HolderError(f'{need} seeds that match the keys this recognizer holds are needed; '
+                              f'have {len(usable)}: swap the replaced seed there first, or use the other seeds')
+        return usable[:need]
+
+    def _on(self, context, slots, call, avoid=()):
+        """call(slots, expect curve keys, expect hash keys), the signers moved on when the device reports keys
+        the recognizer does not hold for some of them."""
+        while True:
+            pairs = [self._stored(context, s) for s in slots]
+            try:
+                return call(slots, [c for c, _ in pairs], [h for _, h in pairs])
+            except KeyMismatch as e:
+                self._bad.setdefault(context, set()).update(slots[i] for i in e.signers)
+                slots = self._signers(context, avoid)
+
+    @staticmethod
+    def _each(slots, out):
+        out = out if isinstance(out, list) else [out]
+        return [(s, o.sig, o.hash_sig) for s, o in zip(slots, out)]
+
+    def swap(self, info, expect, slot, sequence=None):
+        # the seed in the slot is the one on the device now, whatever this holder saw before
+        self._keys.pop((expect, slot), None)
+        return super().swap(info, expect, slot, sequence)
+
+    def swap_applied(self, context, body):
+        super().swap_applied(context, body)
+        self._bad.get(context, set()).discard(body['slot'])
 
     def _swap_signed(self, context, slot, curve, hash_pk, sequence, slots):
-        raise HolderError('the device has no request for a swap yet')
+        # the replaced slot's old seed is not on the device any more: it cannot be among the signers
+        slots = self._signers(context, avoid=(slot,))
 
-    def _expect(self, context):
-        """(owner key, hash-based owner key or None) as far as known without asking the device"""
-        return self._owner_pubkey(context), self._keys.get(context, (None, None))[1]
+        def call(sl, ec, eh):
+            out = self.device.swap(context, slot, curve, hash_pk, sequence, self.wallet, expect_pubkey=ec,
+                                   expect_hash_pubkey=eh, slots=sl)
+            return self._each(sl, out)
+        return self._on(context, slots, call, avoid=(slot,))
 
     def _signup_signed(self, context, challenge, slots):
-        pk, hpk = self._expect(context)
-        r = self.device.signup(context, self.generation, challenge, self.wallet, expect_pubkey=pk,
-                               expect_hash_pubkey=hpk, slots=slots)
+        info = (self.slot_count, self.threshold)
+        # a sign-up is made by the first m seeds, every one of which is current
+        r = self.device.signup(context, self.generation, challenge, self.wallet, expect_pubkey=None,
+                               expect_hash_pubkey=None, slots=slots, key_set_info=info)
         if r.everyday != xonly_pubkey(self._everyday_seckey(context)):
-            raise HolderError('the device\'s everyday key is not the one of the branch it gave this computer')
-        return [(r.owner, r.hash_owner)], r.everyday, [(slots[0], r.signature.sig, r.signature.hash_sig)]
+            raise HolderError('the device\'s everyday key is not the one of the branches it gave this computer')
+        for i, pair in enumerate(r.keys):
+            self._keys[(context, i + 1)] = pair
+        return list(r.keys), r.everyday, self._each(slots, r.signatures)
 
     def _chain_signed(self, context, series, length, slots):
-        pk, hpk = self._expect(context)
         mine = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
-        anchor, s = self.device.chain(context, self.generation, series, length, self.wallet, expect_pubkey=pk,
-                                      expect_hash_pubkey=hpk, slots=slots)
+
+        def call(sl, ec, eh):
+            anchor, s = self.device.chain(context, self._gen(context), series, length, self.wallet, expect_pubkey=ec,
+                                          expect_hash_pubkey=eh, slots=sl)
+            return anchor, self._each(sl, s)
+        anchor, sigs = self._on(context, slots, call)
         if anchor != mine:
             raise HolderError('the device\'s chain anchor is not the one this computer derives')
-        return anchor, [(slots[0], s.sig, s.hash_sig)]
+        return anchor, sigs
 
     def _contact_signed(self, context, address, sequence, slots):
-        pk, hpk = self._expect(context)
-        s = self.device.contact(context, address, sequence, self.wallet, expect_pubkey=pk, expect_hash_pubkey=hpk,
-                                slots=slots)
-        return [(slots[0], s.sig, s.hash_sig)]
+        def call(sl, ec, eh):
+            return self._each(sl, self.device.contact(context, address, sequence, self.wallet, expect_pubkey=ec,
+                                                      expect_hash_pubkey=eh, slots=sl))
+        return self._on(context, slots, call)
 
     def _owner_replace(self, context, generation, slots):
-        pk, hpk = self._owner_keys(context)
-        new, s = self.device.replace(context, generation, self.wallet, expect_pubkey=pk, expect_hash_pubkey=hpk,
-                                     slots=slots)
-        return new, [(slots[0], s.sig, s.hash_sig)]
+        def call(sl, ec, eh):
+            new, s = self.device.replace(context, generation, self.wallet, expect_pubkey=ec, expect_hash_pubkey=eh,
+                                         slots=sl)
+            return new, self._each(sl, s)
+        return self._on(context, slots, call)
 
     def _moved_to(self, generation):
-        # the device derives the new branch; take it, and check it is the key the device just signed for
-        self.everyday = self.device.get_everyday(generation, self.wallet)
+        # the device derives the new branches; take them, and check they make the key the device just signed for
+        self.kept[generation] = self.device.get_everyday_branches(generation, self.wallet)
+        if len(self.kept[generation]) != self.slot_count:
+            raise HolderError('the device gave a different number of everyday branches than it holds seeds')
         self.generation = generation
 
-    def _gen(self, context):
-        return self.generation      # one seed, one everyday branch: the one this computer was given
-
     def _everyday_branches(self, generation=None):
-        return [self.everyday]
+        g = self.generation if generation is None else generation
+        if g not in self.kept:
+            self.kept[g] = self.device.get_everyday_branches(g, self.wallet)
+        return self.kept[g]

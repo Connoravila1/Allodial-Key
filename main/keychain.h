@@ -75,6 +75,26 @@ WARN_UNUSED_RESULT bool keychain_load(const uint8_t* aeskey, size_t aeslen);
 WARN_UNUSED_RESULT bool keychain_reencrypt(
     const uint8_t* curr_aeskey, size_t curr_aeslen, const uint8_t* new_aeskey, size_t new_aeslen);
 
+// The key set (docs/DESIGN.md): n seeds in slots 1 to n and a threshold m, 1 <= m <= n <= 15.  Slot 1 is
+// the keychain above (and keeps its passphrase, if any); slots 2 and up are plain BIP39 seeds, kept in a
+// second encrypted blob under the same key, so the one PIN (and the holders' wrapped wallet key) opens all.
+// Without that blob the device holds one seed, as it always has.  'device_only' is a bit per slot (bit i is
+// slot i + 1): set when the person did not write that seed down.
+#define KEYCHAIN_SLOTS_MAX 15
+#define KEYCHAIN_SLOT_SEED_LEN BIP32_ENTROPY_LEN_512
+uint8_t keychain_slot_count(void); // n, 1 if none set
+uint8_t keychain_threshold(void); // m
+bool keychain_slot_device_only(uint8_t slot);
+// Slots 2 to n from 'seeds' ('extra' = n - 1 of them); slot 1 is the current keychain.  Memory only until
+// keychain_store_slots.  False (nothing changed) if the counts are out of range or two slots hold one key.
+WARN_UNUSED_RESULT bool keychain_set_slots(
+    uint8_t threshold, uint16_t device_only, const uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint8_t extra);
+// The BIP32 master key of a slot (1 to n); caller has pushed 'out'
+WARN_UNUSED_RESULT bool keychain_slot_master(uint8_t slot, struct ext_key* out);
+// Persist the key set under 'aeskey' (with the wallet key, the same one keychain_store used); with a
+// single seed this removes the second blob
+WARN_UNUSED_RESULT bool keychain_store_slots(const uint8_t* aeskey, size_t aeslen);
+
 // The wallet key K: a random 32-byte key the keychain is stored under (see holder.c).
 // Each holder keeps K wrapped (AES and hmac, as the keychain blob) under its own key.
 // K is held in memory only, from unlock (or PIN set) until the keychain is cleared.
