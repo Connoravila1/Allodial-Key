@@ -2,7 +2,6 @@
 #include "../button_events.h"
 #include "../jade_assert.h"
 #include "../ui.h"
-#endif
 
 // The screens of key-set setup (docs/DESIGN.md): how many seeds, how each is kept, how a seed is replaced.
 // The header button is always 'back'.
@@ -64,3 +63,4 @@ gui_activity_t* make_keyset_replace_activity(const char* title)
     gui_set_activity_initial_selection(menubtns[0].btn);
     return act;
 }
+#endif // AMALGAMATED_BUILD

@@ -13,7 +13,6 @@
 #include "../ui.h"
 
 #include "process_utils.h"
-#endif
 
 // Setting up, restoring and changing the seeds of a key set (docs/DESIGN.md): n seeds in slots 1 to n, m of them
 // needed to sign.  Each seed is either written down (its words shown and confirmed, or entered) or kept on the
@@ -463,3 +462,4 @@ cleanup:
         await_message_3(line, "Swap it in at every", "recognizer");
     }
 }
+#endif // AMALGAMATED_BUILD
