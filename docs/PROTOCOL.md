@@ -168,10 +168,11 @@ device holds the seeds for them.
   stands; DESIGN.md section 6 gives Bitcoin's answer, registering the other
   devices first.  Changing the number of seeds or the threshold is not defined
   yet.  The everyday key comes from all the account's seeds together
-  (DESIGN.md section 3), so after a swap the device derives a different one:
+  (DESIGN.md section 3), so a generation made after a seed is replaced is a
+  different key.  The computer keeps the everyday branches it already has, so
+  sign-in goes on working at recognizers not yet swapped.  After a swap,
   replace the everyday key there too, before registering a new chain.  While a
-  seed is lost, the everyday key cannot be replaced at all until the swap is
-  done.
+  seed is lost, no new everyday generation can be made until it is replaced.
 
 The device itself signs no generation above 1023 and no sequence or series
 above 2^20, and no chain longer than 10,000; the reference recognizer bounds
