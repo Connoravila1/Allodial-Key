@@ -173,6 +173,20 @@ device holds the seeds for them.
   sign-in goes on working at recognizers not yet swapped.  After a swap,
   replace the everyday key there too, before registering a new chain.  While a
   seed is lost, no new everyday generation can be made until it is replaced.
+  A device that keeps the old seed until every recognizer has the swap
+  (DESIGN.md section 6) can sign the swap with it, so a lone seed and a set
+  where every seed must sign can be replaced as well.
+
+- **Find the account.**  An account keeps its first name through every swap,
+  and a restored device can only derive its current keys.  So a holder whose
+  computer is gone asks with one curve key (`find`), and the recognizer returns
+  every account holding that key in a slot now, with its public record: the
+  key pairs, the threshold and the counters.  The contact address is left
+  out.  The request is unsigned; whoever knows an owner key could already
+  recognise it.  Someone else can name a holder's public key in an account of
+  their own, so the holder takes only an account with its own number of seeds
+  and threshold whose every slot holds a key it can derive, from a current or
+  an old seed; with any slot unknown it asks the person.
 
 The device itself signs no generation above 1023 and no sequence or series
 above 2^20, and no chain longer than 10,000; the reference recognizer bounds
@@ -250,6 +264,7 @@ Version 0 runs over HTTP with JSON bodies, hex for bytes, under
 | `POST chain` | `{account, generation, series, anchor, length, sigs}` | `{ok}` |
 | `POST swap` | `{account, slot, curve, hash, sequence, sigs}` | `{ok}` |
 | `POST signin-chain` | `{account, value}` | `{ok, position}` |
+| `POST find` | `{curve}` | `{ok, accounts}` |
 
 `keys` is a list of 1 to 15 `{curve, hash}`, in slot order.  `sigs` is a
 list of `{slot, sig, hash_sig}`, one per signing slot, slots counted from 1.

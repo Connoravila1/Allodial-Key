@@ -166,7 +166,7 @@ general form is a key set of `n` seeds, 1 to 15, with a threshold `m`
 | Bitcoin | Here | State |
 |---|---|---|
 | One seed | 1 of 1 | built |
-| One seed plus a BIP39 passphrase | the same, the passphrase part of the seed | built for one seed; in a set only the first seed can have one so far, where Bitcoin lets every key have its own |
+| One seed plus a BIP39 passphrase | the same, the passphrase part of the seed | built, for each seed of a set too |
 | SLIP-39 shares, Seed XOR | backup formats for any one seed; the recognizer cannot tell | planned, device only |
 | Multisig, m of n, up to 15 | the key set's threshold | built, with all the seeds on one device |
 | Each key on its own device | several devices sign one statement, the computer collecting signatures | planned, needs registration (below) |
@@ -230,12 +230,33 @@ with its short pause on every screen (18 December 2026, one run each):
 | 3 of 5 | 12.5 s | 9.1 s |
 | 8 of 15 | 31.0 s | 22.5 s |
 
-**Replacing a seed on the device** wipes the old one.  So a seed can only be
-replaced when the others reach the threshold without it: the device refuses
-for one seed and for a set where every seed must sign.  Finish the swap at
-every recognizer before replacing a second seed, or those still behind may
-have too few seeds they know.  Keeping the old seed until the swaps are done
-would lift both limits, and is the next step here.
+**Replacing a seed on the device** works as moving to a new Bitcoin wallet
+does: the old one is kept until it is empty.  The new seed takes the slot and
+the old one stays beside it, marked old, until its holder removes it on the
+device.  An owner action may be signed by the old seed of a slot in place of
+the new one, for recognizers that have not had the swap yet, and the screen
+says so.  That is what lets a lone seed, or a set where every seed must sign,
+be replaced at all: the old seed signs its own swap.  The device knows nothing
+of which recognizers have had the swap; the computer's list does.
+
+- A slot holds at most one old seed.  Replacing the same slot again needs the
+  old one removed first; other slots are free to change meanwhile.
+- The old seed signs owner actions and nothing else.  Sign-ups and everyday
+  keys come from the current seeds only.
+- Removing it asks for confirmation and says what is at stake: a recognizer
+  that still needs it is out of reach for good.
+- The old words on paper are worth keeping until then too.  A device lost half
+  way is rebuilt by restoring the old set and replacing again, choosing to
+  enter the new seed's words.
+
+**A passphrase for each seed**, as Bitcoin allows for each key of a multisig.
+At setup, restore and replacement each seed that has words can have none, one
+the device asks for at every unlock and never stores, or one that stays on the
+device.  The first choice protects nothing, the second protects both the paper
+and a device broken open, the third only the paper.  As in BIP39 any passphrase
+gives some valid seed, so a mistyped one is not reported: its keys match
+nothing, which the computer notices before anything is signed.  An old seed
+keeps the arrangement it had.
 
 Considered and set aside: committing at sign-up to a fingerprint of the next
 owner key (pre-rotation, as in KERI).  It leaves the thief a window, and a
@@ -247,10 +268,10 @@ hash-based keys have no public derivation.
 
 | Request | Shows | Returns |
 |---|---|---|
-| `authority_get_keyset {}` | nothing; it needs an unlocked device and uses no key | number of seeds, threshold, which are on the device only |
+| `authority_get_keyset {}` | nothing; it needs an unlocked device and uses no key | number of seeds, threshold, which are on the device only, which slots have an old seed |
 | `authority_get_watchonly {wallet, slot}` | "Share the watch-only key of wallet #w?" | chain code and public key of `m/P'/w'/0'` from that seed |
 | `authority_get_everyday {wallet, generation}` | "Give this computer the everyday key...", "It can sign as you until the key is replaced." | chain code and private key of `m/P'/w'/1'/g'`, one for each seed |
-| `authority_get_pubkey {wallet, context, slot}` | the context | that seed's owner key pair |
+| `authority_get_pubkey {wallet, context, slot, old}` | the context, and "old seed" if it is one | that seed's owner key pair |
 | `authority_sign {wallet, context, message, ae_host_commitment}` | context, full message on as many pages as needed, ID | commitments, then both signatures |
 | `authority_replace {wallet, context, generation, ae_host_commitment}` | context, generation, ID | new everyday key, commitments, then both signatures |
 | `authority_signup {wallet, context, generation, challenge, ae_host_commitment}` | "Create an account at" the context, "Everyday key generation #g", the challenge, ID | every seed's owner key pair, the threshold, the key set, the everyday key, commitments, then the signatures |
@@ -260,7 +281,8 @@ hash-based keys have no public derivation.
 
 With several seeds, each request that signs also takes `signers`, the slots
 that sign: exactly as many as the threshold, the first ones if left out.  The
-screen says how many of how many sign and which.  Each signer makes both
+screen says how many of how many sign and which.  `old` lists the signers
+whose old seed is to sign, shown as "old"; a sign-up takes none.  Each signer makes both
 signatures and has its own anti-exfil exchange, so the request carries a list
 of commitments and `authority_signature` a list of entropies.  With one signer
 the messages are as in the table.
