@@ -79,46 +79,67 @@ def _wallet(wallet: int, title: str):
     return [(title, f'In wallet:\n#{wallet}')] if wallet else []
 
 
-def _signers(slots: int, threshold: int, signers) -> List[Tuple[str, str]]:
+def _slot_lines(head: str, slots) -> str:
+    return head + ''.join(('\n' if i % 5 == 0 else ' ') + str(x) for i, x in enumerate(slots))
+
+
+def _signers(slots: int, threshold: int, signers, old=()) -> List[Tuple[str, str]]:
     """With more than one seed: "2 of 3 seeds sign:" and the slots, five to a line (emit_signers in
-    main/authority_pages.c)."""
-    if slots < 2:
-        return []
-    signers = list(signers)
-    body = f'{threshold} of {slots} seeds sign:' + ''.join(('\n' if i % 5 == 0 else ' ') + str(x)
-                                                         for i, x in enumerate(signers))
-    if not fits(body):
+    main/authority_pages.c).  Then, if some sign with their old seed (also with one seed), a page that
+    names those slots."""
+    out = []
+    if slots >= 2:
+        out.append(('Signing', _slot_lines(f'{threshold} of {slots} seeds sign:', list(signers))))
+    if old:
+        old = sorted(old)
+        s = 's' if len(old) > 1 else ''
+        out.append(('Old Seed', _slot_lines(f'Signed with the\nold seed{s} of slot{s}:', old)))
+    if not all(fits(b) for _, b in out):
         raise _Overflow
-    return [('Signing', body)]
+    return out
 
 
-def _signers_ok(slots: int, threshold: int, signers) -> bool:
-    signers = list(signers)
+def _signers_ok(slots: int, threshold: int, signers, old=()) -> bool:
+    signers, old = list(signers), set(old)
     if slots < 2:
-        return True
+        return old <= {1}
     return (slots <= 15 and 1 <= threshold <= slots and len(signers) == threshold
-            and all(1 <= x <= slots for x in signers) and len(set(signers)) == len(signers))
+            and all(1 <= x <= slots for x in signers) and len(set(signers)) == len(signers)
+            and old <= set(signers))
 
 
 def pages(kind: int, wallet: int = 0, generation: int = 0, context: str = None, message: str = None,
           hash32: bytes = None, challenge: bytes = None, series: int = 0, length: int = 0, sequence: int = 0,
           address: str = None, slots: int = 1, threshold: int = 1, slot: int = 1,
-          signers=()) -> Optional[List[Tuple[str, str]]]:
+          signers=(), old=()) -> Optional[List[Tuple[str, str]]]:
     """The pages the device shows for a request, or None if it would refuse
     to show them (main/authority_pages.c, walk()).  `address` None removes the contact address.  `slots` (n),
-    `threshold` (m), `slot` and `signers` are the key set: with one seed they are left out and nothing changes."""
+    `threshold` (m), `slot` and `signers` are the key set: with one seed they are left out and nothing changes.
+    `old` are the signers (or, for SHARE_KEY, the slot) whose old seed is used."""
     ident = hash32[:4].hex() if hash32 else '00000000'
-    if kind in (SIGN, REPLACE, SIGNUP, CHAIN, CONTACT, SWAP) and not _signers_ok(slots, threshold, signers):
+    old = tuple(old)
+    if kind in (SIGN, REPLACE, CHAIN, CONTACT, SWAP) and not _signers_ok(slots, threshold, signers, old):
+        return None
+    if kind == SIGNUP and (old or not _signers_ok(slots, threshold, signers)):
         return None
     if kind in (SHARE_KEY, WATCHONLY) and slots > 1 and not 1 <= slot <= slots:
+        return None
+    if kind == SHARE_KEY and old and old != (slot,):
+        return None
+    if kind not in (SIGN, REPLACE, SIGNUP, CHAIN, CONTACT, SWAP, SHARE_KEY) and old:
         return None
     if kind == SWAP and not (slots >= 1 and 1 <= slot <= slots):
         return None
     try:
-        sg = _signers(slots, threshold, signers)
+        sg = _signers(slots, threshold, signers, old) if kind != SHARE_KEY else []
         if kind == SHARE_KEY:
+            if old:
+                key_page = [('Share Key', f'Key of the old\nseed #{slot} of {slots}' if slots > 1
+                             else 'Key of the old\nseed')]
+            else:
+                key_page = [('Share Key', f'Key of seed #{slot}\nof {slots}')] if slots > 1 else []
             out = _value_pages('Share Key', 'Share key for', context) + _wallet(wallet, 'Share Key') \
-                + ([('Share Key', f'Key of seed #{slot}\nof {slots}')] if slots > 1 else []) + [('Confirm', 'Share this key?')]
+                + key_page + [('Confirm', 'Share this key?')]
         elif kind == SIGN:
             out = _value_pages('Sign', 'Sign for', context) + _wallet(wallet, 'Sign') \
                 + _value_pages('Message', 'Message', message) + sg + [('Confirm', f'Sign this message?\nID {ident}')]

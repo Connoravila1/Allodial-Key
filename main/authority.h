@@ -76,8 +76,9 @@ bool authority_chain_anchor(uint32_t wallet, uint32_t generation, const char* co
 // Keys (all need an unlocked keychain).  The device holds a key set of n seeds, in slots 1 to n (keychain.h):
 // owner keys, the watch-only key and the everyday branches are per slot (1 to n); the everyday key for a
 // context is one key from all the seeds: with one seed its own key, with more
-// TH("authority/v0/everyday-multi", k_1 || ... || k_n) mod the curve order.
-bool authority_owner_pubkey(uint8_t slot, uint32_t wallet, const char* context, size_t context_len, uint8_t pubkey[AUTH_PUBKEY_LEN]);
+// TH("authority/v0/everyday-multi", k_1 || ... || k_n) mod the curve order.  Owner keys (and only they) can
+// come from the slot's old seed instead of its current one: 'old' says which, always given explicitly.
+bool authority_owner_pubkey(uint8_t slot, bool old, uint32_t wallet, const char* context, size_t context_len, uint8_t pubkey[AUTH_PUBKEY_LEN]);
 bool authority_everyday_pubkey(
     uint32_t wallet, uint32_t generation, const char* context, size_t context_len, uint8_t pubkey[AUTH_PUBKEY_LEN]);
 bool authority_watchonly(uint8_t slot,
@@ -87,22 +88,22 @@ bool authority_everyday_branch(uint8_t slot,
 
 // Anti-exfil step 1, with the owner key for (wallet, context): commit to the
 // nonce, given the host's commitment H(entropy)
-bool authority_signer_commit(uint8_t slot, uint32_t wallet, const char* context, size_t context_len,
+bool authority_signer_commit(uint8_t slot, bool old, uint32_t wallet, const char* context, size_t context_len,
     const uint8_t hash[AUTH_HASH_LEN], const uint8_t host_commitment[AUTH_COMMITMENT_LEN],
     uint8_t signer_commitment[AUTH_SIGNER_COMMITMENT_LEN]);
 
 // Anti-exfil step 2: sign, given the host entropy (checked against the commitment)
-bool authority_sign(uint8_t slot, uint32_t wallet, const char* context, size_t context_len, const uint8_t hash[AUTH_HASH_LEN],
+bool authority_sign(uint8_t slot, bool old, uint32_t wallet, const char* context, size_t context_len, const uint8_t hash[AUTH_HASH_LEN],
     const uint8_t host_commitment[AUTH_COMMITMENT_LEN], const uint8_t host_entropy[AUTH_ENTROPY_LEN],
     uint8_t sig[AUTH_SIG_LEN]);
 
 // The owner's hash-based key for (wallet, context): the quantum path.
 // Caller must SENSITIVE_PUSH the key.
-bool authority_owner_hashkey(uint8_t slot, uint32_t wallet, const char* context, size_t context_len, auth_hs_key_t* key);
+bool authority_owner_hashkey(uint8_t slot, bool old, uint32_t wallet, const char* context, size_t context_len, auth_hs_key_t* key);
 
 
 // The slot's owner key pair for (wallet, context): the curve key and the public hash-based key
-bool authority_owner_slot_keys(uint8_t slot, uint32_t wallet, const char* context, size_t context_len,
+bool authority_owner_slot_keys(uint8_t slot, bool old, uint32_t wallet, const char* context, size_t context_len,
     uint8_t pubkey[AUTH_PUBKEY_LEN], uint8_t hash_pubkey[AUTH_HS_PK_LEN]);
 
 // The key set of an account (docs/PROTOCOL.md): TH("authority/v0/keyset", m || n || curve_1 || hash_1 || ...)

@@ -136,6 +136,17 @@ def all_ok(*xs):
     return None if any(x is None for x in xs) else True
 
 
+def ok_old(method, p):
+    """'old' names old seeds, and the device under test holds none: only nothing, an empty list (the signing
+    requests) or false (the key) is fine"""
+    v = p.get('old')
+    if isinstance(v, (Raw, DictList)):
+        return None
+    if v is None:
+        return True
+    return v is False if method == 'authority_get_pubkey' else v == []
+
+
 def ok_request(method, p):
     """Whether the request obeys the rules (docs/DESIGN.md); None when the wire form is not a plain value.
     Only the fields the method reads count: others are ignored."""
@@ -147,13 +158,14 @@ def ok_request(method, p):
     if method == 'authority_get_everyday':
         return all_ok(w, ok_index(p, 'generation', True, GENERATION_MAX))
     ctx = ok_context(p.get('context'))
+    old = ok_old(method, p)
     if method == 'authority_get_pubkey':
-        return all_ok(w, ctx)
+        return all_ok(w, ctx, old)
     c = ok_bytes(p.get('ae_host_commitment'), 32)
     if method == 'authority_sign':
-        return all_ok(w, ctx, ok_message(p.get('message')), c)
+        return all_ok(w, ctx, ok_message(p.get('message')), c, old)
     if method == 'authority_replace':
-        return all_ok(w, ctx, ok_index(p, 'generation', True, GENERATION_MAX), c)
+        return all_ok(w, ctx, ok_index(p, 'generation', True, GENERATION_MAX), c, old)
     raise ValueError(method)
 
 
@@ -200,7 +212,7 @@ def mutate(rng, params):
             p.pop(rng.choice(keys), None)
         elif what < 0.75:
             p[rng.choice(['wallet', 'generation', 'context', 'message', 'ae_host_commitment', 'ae_host_entropy',
-                          'part', 'id', 'secret', 'extra', 'ids', 'stored', ''])] = wild(rng)
+                          'part', 'id', 'secret', 'extra', 'ids', 'stored', 'old', ''])] = wild(rng)
         elif what < 0.85:
             k = rng.choice(keys)
             v = p.get(k)
@@ -344,6 +356,10 @@ class Fuzzer:
             p['message'] = r.choice(['hi', 'pay 1 BTC to a', 'x' * 512, 'a b c ' * 20 + 'z', '~', 'The quick brown fox'])
         if method in ('authority_sign', 'authority_replace'):
             p['ae_host_commitment'] = ae_host_commit(r.randbytes(32))
+            if r.random() < 0.2:
+                p['old'] = []
+        if method == 'authority_get_pubkey' and r.random() < 0.2:
+            p['old'] = False
         return p
 
     def check_reference(self, method, p, result):

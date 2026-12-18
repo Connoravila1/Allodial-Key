@@ -55,6 +55,10 @@ typedef struct {
     uint8_t slot; // SHARE_KEY, WATCHONLY, SWAP: the seed's slot (1 to n)
     uint8_t signers[AUTH_SLOTS_MAX]; // the slots that sign, in order
     uint8_t signer_count;
+    // The old seeds (docs/DESIGN.md): bit slot - 1 is set for each signer whose old seed signs, and for SHARE_KEY
+    // the slot's key is the old seed's.  A request with none reads as it always has; with one, a page says so
+    // (also for a single seed).  Always a subset of the signers, and none for a sign-up.
+    uint16_t old;
 } auth_request_t;
 
 // Number of pages, 0 if any page cannot be shown in full (the device then refuses)

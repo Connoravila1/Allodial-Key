@@ -133,7 +133,7 @@ gui_activity_t* make_connect_to_activity(const char* device_name);
 gui_activity_t* make_startup_options_activity(void);
 gui_activity_t* make_uninitialised_settings_activity(void);
 gui_activity_t* make_locked_settings_activity(void);
-gui_activity_t* make_unlocked_settings_activity(bool several_seeds);
+gui_activity_t* make_unlocked_settings_activity(bool has_old);
 
 gui_activity_t* make_device_settings_activity(void);
 gui_activity_t* make_prefs_settings_activity(bool initialised_and_locked);
@@ -157,6 +157,7 @@ void initialise_with_mnemonic(bool temporary_restore);
 
 // Replace one seed of the key set (keyset_setup.c)
 void keyset_replace_seed(void);
+void keyset_remove_old_seed(void);
 
 // Version info reply
 void build_version_info_reply(const void* ctx, CborEncoder* container);
@@ -1023,7 +1024,7 @@ static gui_activity_t* create_settings_menu(const bool startup_menu)
         act = make_startup_options_activity();
     } else if (keychain_get()) {
         // Unlocked Jade - main settings
-        act = make_unlocked_settings_activity(keychain_slot_count() > 1);
+        act = make_unlocked_settings_activity(keychain_has_old());
     } else if (keychain_has_pin()) {
         // Locked Jade - before pin entry when saved wallet exists
         act = make_locked_settings_activity();
@@ -1151,6 +1152,13 @@ static void handle_settings(const bool startup_menu)
 
         case BTN_SETTINGS_REPLACE_SEED:
             keyset_replace_seed();
+            // The menu is made afresh: it shows "Remove old seed" now
+            act = create_settings_menu(false);
+            break;
+
+        case BTN_SETTINGS_REMOVE_OLD_SEED:
+            keyset_remove_old_seed();
+            act = create_settings_menu(false);
             break;
 
         case BTN_SETTINGS_RESET:

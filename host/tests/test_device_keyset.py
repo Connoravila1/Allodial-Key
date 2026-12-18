@@ -14,9 +14,10 @@ import unittest
 from authority import hashsig
 from authority import keys as K
 from authority import protocol as P
+from authority import screen
 from authority.device import DeviceError, KeyMismatch
 from authority.holder import DeviceHolder, HolderError
-from authority.message import MessageError, message_hash, verify_owner_message
+from authority.message import MessageError, message_hash, verify_owner_message, verify_owner_replace
 from authority.recognizer import Recognizer
 from authority.secp import ae_host_commit
 from tests.test_device import BAD_PARAMETERS, connect
@@ -96,7 +97,7 @@ class KeySetDevice(unittest.TestCase):
     # -- the key set -------------------------------------------------------------------------------
 
     def test_key_set_info(self):
-        self.assertEqual(self.dev.key_set_info(), (self.N, self.M, list(self.ONLY)))
+        self.assertEqual(self.dev.key_set_info(), (self.N, self.M, list(self.ONLY), []))
 
     def test_owner_keys_and_watchonly_per_slot(self):
         for slot in range(1, self.N + 1):
@@ -414,6 +415,230 @@ class OneOfOneAsSet(KeySetDevice):
         cls.seeds = [K.bip39_seed(m) for m in words]
 
 
+def fixed_words(i: int) -> str:
+    """The same twelve words every run, a different set for each i"""
+    return ' '.join(K._entropy_to_words(bytes((37 * i + 11 * j + 5) % 256 for j in range(16))))
+
+
+class OldSeeds(unittest.TestCase):
+    """A slot holds an old seed beside its current one (docs/DESIGN.md section 7): it signs owner actions, as the
+    request says, and nothing else.  The current seeds are CUR[:N]; the old seed of slot s is fixed_words(20 + s)
+    for the slots in HAVE."""
+    N, M = 2, 2
+    HAVE = (1, 2)
+
+    @classmethod
+    def setUpClass(cls):
+        if cls is OldSeeds:
+            raise unittest.SkipTest('base class')
+        try:
+            cls.dev = connect()
+            cls.dev.version_info()
+        except (OSError, TimeoutError) as e:
+            raise unittest.SkipTest(f'no device: {e}')
+        cls.cur = [fixed_words(i) for i in range(cls.N)]
+        cls.old_words = {s: fixed_words(20 + s) for s in cls.HAVE}
+        cls.seeds = [K.bip39_seed(m) for m in cls.cur]
+        cls.old_seeds = {s: K.bip39_seed(m) for s, m in cls.old_words.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dev.close()
+
+    def load(self, cur=None, old=None):
+        cur = cur or self.cur
+        old = self.old_words if old is None else old
+        self.dev.debug_set_mnemonic(cur[0], mnemonics=cur[1:] or None, threshold=self.M if self.N > 1 else None,
+                                    old=sorted(old.items()))
+
+    def setUp(self):
+        self.load()
+        self.rec = Recognizer(CTX)
+
+    def alive(self):
+        self.assertIn('JADE_VERSION', self.dev.version_info())
+
+    def refused(self, method, params, code=BAD_PARAMETERS):
+        with self.assertRaises(DeviceError) as cm:
+            self.dev.call(method, params)
+        self.assertEqual(cm.exception.code, code, cm.exception.message)
+        self.alive()
+        return cm.exception
+
+    def keys(self, slot, old=False, wallet=0, context=CTX):
+        seed = self.old_seeds[slot] if old else self.seeds[slot - 1]
+        return K.owner_pubkey(seed, wallet, context), K.owner_hash_key(seed, wallet, context).public
+
+    def check(self, statement, slots, old, sigs, context=CTX):
+        sigs = sigs if isinstance(sigs, list) else [sigs]
+        self.assertEqual(len(sigs), len(slots))
+        for slot, sig in zip(slots, sigs):
+            pk, hpk = self.keys(slot, slot in old, context=context)
+            self.assertTrue(verify_owner_message(pk, hpk, context, statement, *sig), (slot, slot in old))
+            # and not the other seed's keys
+            if slot in self.HAVE:
+                other = self.keys(slot, slot not in old, context=context)
+                self.assertFalse(verify_owner_message(other[0], other[1], context, statement, *sig))
+
+    def signer_sets(self):
+        """(signers, old) for every set of signers and every non-empty set of them with an old seed"""
+        import itertools
+        out = []
+        for slots in itertools.combinations(range(1, self.N + 1), self.M):
+            have = [x for x in slots if x in self.HAVE]
+            for r in range(1, len(have) + 1):
+                out += [(slots, c) for c in itertools.combinations(have, r)]
+        return out
+
+    # -- what the device says ---------------------------------------------------------------------------
+
+    def test_key_set_info_lists_the_old_seeds(self):
+        self.assertEqual(self.dev.key_set_info(), (self.N, self.M if self.N > 1 else 1, [], list(self.HAVE)))
+        self.load(old={})
+        self.assertEqual(self.dev.key_set_info()[3], [])
+
+    def test_owner_keys_of_the_old_and_the_current_seed(self):
+        for slot in range(1, self.N + 1):
+            self.assertEqual(self.dev.get_owner_keys(CTX, 0, slot), self.keys(slot))
+            self.assertEqual(self.dev.get_owner_keys(CTX, 0, slot, old=False), self.keys(slot))
+            if slot in self.HAVE:
+                self.assertEqual(self.dev.get_owner_keys(CTX, 7, slot, old=True), self.keys(slot, True, wallet=7))
+                self.assertNotEqual(self.keys(slot, True), self.keys(slot))
+            else:
+                self.refused('authority_get_pubkey', {'context': CTX, 'slot': slot, 'old': True})
+        # the watch-only key and the everyday branches are the current seeds' only
+        self.assertEqual(self.dev.get_watchonly(0), K.watchonly_key(self.seeds[0], 0))
+        self.assertEqual(self.dev.get_everyday_branches(0), [K.everyday_branch(s, 0, 0) for s in self.seeds])
+
+    def test_bad_old_for_the_key_is_refused(self):
+        for bad in ('x', 1, 0, [1], b'\x01', {'a': 1}):
+            with self.subTest(old=bad):
+                self.refused('authority_get_pubkey', {'context': CTX, 'old': bad})
+
+    # -- every owner action, signed by old seeds ---------------------------------------------------------------
+
+    def test_sign_replace_chain_contact_swap_with_old_seeds(self):
+        text = 'Pay 400 USD to Acme Travel'
+        for slots, old in self.signer_sets():
+            with self.subTest(slots=slots, old=old):
+                self.check(text, slots, old, self.dev.sign(CTX, text, slots=slots, old=old))
+                new, sigs = self.dev.replace(CTX, 4, slots=slots, old=old)
+                self.assertEqual(new, K.everyday_pubkey_from_seeds(self.seeds, 0, 4, CTX))
+                for slot, sig in zip(slots, sigs if isinstance(sigs, list) else [sigs]):
+                    pk, hpk = self.keys(slot, slot in old)
+                    self.assertTrue(verify_owner_replace(pk, hpk, CTX, 4, new, *sig))
+                anchor, sigs = self.dev.chain(CTX, 2, 5, 40, slots=slots, old=old)
+                everyday = K.everyday_seckey_from_branches([K.everyday_branch(x, 0, 2) for x in self.seeds], CTX)
+                self.assertEqual(anchor, P.chain_anchor(P.chain_seed(everyday, 5), 40))
+                self.check(P.chain_statement(2, 5, anchor, 40), slots, old, sigs)
+                self.check(P.contact_statement('me@example.org', 3), slots, old,
+                           self.dev.contact(CTX, 'me@example.org', 3, slots=slots, old=old))
+                # a swap names the CURRENT seed's keys of its slot, whoever signs it
+                slot = old[0]
+                curve, hash_pk = self.keys(slot)
+                self.check(P.swap_statement(slot, curve, hash_pk, 5), slots, old,
+                           self.dev.swap(CTX, slot, curve, hash_pk, 5, slots=slots, old=old))
+                with self.assertRaises(DeviceError):   # the old seed's keys are not the slot's keys now
+                    self.dev.swap(CTX, slot, *self.keys(slot, True), 5, slots=slots, old=old)
+                self.alive()
+
+    def test_the_expected_keys_decide_which_seed_signs(self):
+        slot = self.HAVE[0]
+        slots = tuple(range(1, self.M + 1))
+        if slot not in slots:
+            self.skipTest('the slot is not a first signer')
+        want_old = [None] * self.M
+        want_old[slots.index(slot)] = self.keys(slot, True)[0]
+        # old signs, and the host expected the old key: fine
+        self.dev.sign(CTX, 'hello', expect_pubkey=want_old, slots=slots, old=(slot,))
+        # the host expected the old key but the current seed would sign: nothing is signed
+        with self.assertRaises(KeyMismatch) as cm:
+            self.dev.sign(CTX, 'hello', expect_pubkey=want_old, slots=slots)
+        self.assertEqual(cm.exception.signers, [slots.index(slot)])
+        self.alive()
+
+    def test_a_signup_uses_current_seeds_only(self):
+        hc = [ae_host_commit(os.urandom(32)) for _ in range(self.M)]
+        base = {'context': CTX, 'generation': 0, 'challenge': bytes(16), 'ae_host_commitments': hc}
+        if self.N == 1:
+            base = {'context': CTX, 'generation': 0, 'challenge': bytes(16), 'ae_host_commitment': hc[0]}
+        for old in ([self.HAVE[0]], list(self.HAVE)):
+            self.refused('authority_signup', dict(base, old=old))
+        # and the host-side call is for current seeds: the same signup works as ever
+        self.dev.signup(CTX, 0, bytes(16), slots=tuple(range(1, self.M + 1)))
+
+    def test_malformed_old_is_an_error_not_a_crash(self):
+        m = self.M
+        hc = [ae_host_commit(os.urandom(32)) for _ in range(m)]
+        signers = list(range(1, m + 1))
+        none = [x for x in range(1, self.N + 1) if x not in self.HAVE]
+        bad = ['x', 1, True, {'a': 1}, b'\x01', [0], [self.N + 1], [16], [2**32], [-1], [True], ['1'], [b'\x01'],
+               [1, 1], signers + [1], list(range(1, 17))]
+        bad += [[x] for x in none]                    # a slot with no old seed
+        if self.N > self.M:                           # a slot that does not sign
+            bad.append([x for x in range(1, self.N + 1) if x not in signers][0:1])
+        for old in bad:
+            with self.subTest(old=old):
+                params = {'context': CTX, 'message': 'hello', 'signers': signers, 'old': old}
+                if m == 1:
+                    params['ae_host_commitment'] = hc[0]
+                else:
+                    params['ae_host_commitments'] = hc
+                self.refused('authority_sign', params)
+        for method, extra in (('authority_replace', {'generation': 1}), ('authority_contact', {'address': 'a@b.c',
+                                                                                              'sequence': 1}),
+                              ('authority_chain', {'generation': 1, 'series': 1, 'length': 5}),
+                              ('authority_swap', {'slot': 1, 'sequence': 1})):
+            self.refused(method, dict({'context': CTX, 'old': [self.N + 1], 'ae_host_commitments': hc}, **extra))
+        # the exchange that was left open by the refusals does not hold the device
+        self.assertTrue(self.dev.sign(CTX, 'hello', slots=tuple(signers)))
+
+    def test_no_old_seed_is_the_request_as_it_was(self):
+        # a request with no 'old' (or an empty one) is signed by the current seeds
+        slots = tuple(range(1, self.M + 1))
+        sigs = self.dev.sign(CTX, 'hello', slots=slots)
+        self.check('hello', slots, (), sigs)
+        rho = [os.urandom(32) for _ in slots]
+        r = self.dev.call('authority_sign', {'context': CTX, 'message': 'hello', 'signers': list(slots), 'old': [],
+                                             'ae_host_commitments': [ae_host_commit(x) for x in rho]})
+        self.assertEqual(r['keys'], [list(self.keys(x)) for x in slots])
+        self.dev.call('authority_signature', {'ae_host_entropies': rho})
+        for signer in range(self.M):
+            for part in range(5):
+                self.dev.call('authority_hash_signature', {'signer': signer, 'part': part})
+
+    # -- the holder --------------------------------------------------------------------------------------------
+
+    def make_account(self):
+        h = DeviceHolder(self.dev, 0, self.dev.get_everyday_branches(0))
+        self.assertTrue(self.rec.signup(h.signup(self.rec.info(), CTX))['ok'])
+        return h
+
+    def replace_on_device(self, slot, words):
+        """The seed of a slot is replaced on the device: the old one stays as its old seed"""
+        cur = list(self.cur)
+        old = {s: w for s, w in self.old_words.items() if s != slot}
+        old[slot] = cur[slot - 1]
+        cur[slot - 1] = words
+        self.load(cur=cur, old=old)
+        self.seeds[slot - 1], self.cur[slot - 1] = K.bip39_seed(words), words
+
+
+class OldOneOfOne(OldSeeds):
+    N, M = 1, 1
+    HAVE = (1,)
+
+
+class OldTwoOfTwo(OldSeeds):
+    N, M = 2, 2
+    HAVE = (1, 2)
+
+
+class OldTwoOfThree(OldSeeds):
+    N, M = 3, 2
+    HAVE = (1, 3)
+
+
 class DeviceOnlyAndSetter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -436,11 +661,47 @@ class DeviceOnlyAndSetter(unittest.TestCase):
                        {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'device_only': [4]},
                        {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'device_only': [0]},
                        {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'device_only': 'x'},
-                       {'mnemonics': ['abandon ' * 11 + 'about'] * 15, 'threshold': 2}, {'mnemonics': 'x', 'threshold': 1}):
+                       {'mnemonics': ['abandon ' * 11 + 'about'] * 15, 'threshold': 2}, {'mnemonics': 'x', 'threshold': 1},
+                       {'old': [[2, MNEMONICS[1]]]}, {'old': [[0, MNEMONICS[1]]]}, {'old': [[1, 'not a mnemonic']]},
+                       {'old': [[1, MNEMONICS[1]], [1, MNEMONICS[2]]]}, {'old': 'x'}, {'old': [[1]]}, {'old': [1]},
+                       {'old': [['1', MNEMONICS[1]]]}, {'old': [[1, 7]]},
+                       {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'passphrases': ['a']},
+                       {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'passphrases': 'ab'},
+                       {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'passphrases': [1, 2]},
+                       {'mnemonics': MNEMONICS[1:3], 'threshold': 2, 'old': [[4, MNEMONICS[3]]]}):
             with self.subTest(params=params):
                 with self.assertRaises(DeviceError):
                     d.call('debug_set_mnemonic', dict({'mnemonic': MNEMONICS[0]}, **params))
                 self.assertIn('JADE_VERSION', d.version_info())
+
+    def test_passphrases_and_old_seeds_load(self):
+        d = self.dev
+        d.debug_set_mnemonic(MNEMONICS[0], mnemonics=MNEMONICS[1:3], threshold=2, passphrases=['', 'secret'],
+                             old=[(1, MNEMONICS[3]), (3, MNEMONICS[4])])
+        self.assertEqual(d.key_set_info(), (3, 2, [], [1, 3]))
+        seeds = [K.bip39_seed(MNEMONICS[0]), K.bip39_seed(MNEMONICS[1]), K.bip39_seed(MNEMONICS[2], 'secret')]
+        self.assertEqual([d.get_owner_keys(CTX, 0, x) for x in (1, 2, 3)], pairs_of(seeds, 0, CTX))
+        self.assertEqual(d.get_owner_keys(CTX, 0, 3, old=True), pairs_of([K.bip39_seed(MNEMONICS[4])], 0, CTX)[0])
+        # a new wallet clears the old seeds
+        d.debug_set_mnemonic(MNEMONICS[0])
+        self.assertEqual(d.key_set_info(), (1, 1, [], []))
+
+    def test_fifteen_seeds_all_old_sign(self):
+        # the page naming the old seeds fits at 15 signers, all old (the device checks it fits too)
+        d = self.dev
+        cur = [fixed_words(i) for i in range(15)]
+        old = [(i + 1, fixed_words(30 + i)) for i in range(15)]
+        d.debug_set_mnemonic(cur[0], mnemonics=cur[1:], threshold=15, old=old)
+        slots = tuple(range(1, 16))
+        self.assertEqual(d.key_set_info(), (15, 15, [], list(slots)))
+        self.assertIsNotNone(screen.pages(screen.SIGN, context=CTX, message='hello', hash32=bytes(32), slots=15,
+                                          threshold=15, signers=slots, old=slots))
+        sigs = d.sign(CTX, 'hello', slots=slots, old=slots)
+        for slot, sig in zip(slots, sigs):
+            seed = K.bip39_seed(old[slot - 1][1])
+            self.assertTrue(verify_owner_message(K.owner_pubkey(seed, 0, CTX), K.owner_hash_key(seed, 0, CTX).public,
+                                                 CTX, 'hello', *sig))
+        d.debug_set_mnemonic(MNEMONICS[0])
 
     def test_fifteen_seeds(self):
         words = [MNEMONICS[0]] + [m for m in (MNEMONICS[1:] + [SPARE])]
@@ -456,7 +717,7 @@ class DeviceOnlyAndSetter(unittest.TestCase):
         words = (words + extra)[:15]
         self.assertEqual(len(set(words)), 15)
         self.dev.debug_set_mnemonic(words[0], mnemonics=words[1:], threshold=8, device_only=[2, 15])
-        self.assertEqual(self.dev.key_set_info(), (15, 8, [2, 15]))
+        self.assertEqual(self.dev.key_set_info(), (15, 8, [2, 15], []))
         seeds = [K.bip39_seed(m) for m in words]
         branches = self.dev.get_everyday_branches(0)
         self.assertEqual(branches, [K.everyday_branch(s, 0, 0) for s in seeds])
@@ -470,7 +731,7 @@ class DeviceOnlyAndSetter(unittest.TestCase):
             self.assertTrue(verify_owner_message(pairs[slot - 1][0], pairs[slot - 1][1], CTX,
                                                  P.signup_statement(r.key_set, r.everyday, 0, bytes(16)), *sig))
         self.dev.debug_set_mnemonic(MNEMONICS[0])       # back to one seed
-        self.assertEqual(self.dev.key_set_info(), (1, 1, []))
+        self.assertEqual(self.dev.key_set_info(), (1, 1, [], []))
         self.assertEqual(len(self.dev.get_everyday_branches(0)), 1)
 
 

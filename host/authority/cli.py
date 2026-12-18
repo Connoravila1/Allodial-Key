@@ -487,7 +487,7 @@ def main(argv=None):
                 dev.debug_set_mnemonic(TEST_MNEMONIC)
                 print('test seed loaded (public mnemonic: never use for anything real)')
             elif a.cmd == 'watchonly':
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 show(screen.pages(screen.WATCHONLY, wallet=w, slots=n, slot=a.slot))
                 cc, pk = dev.get_watchonly(w, a.slot)
                 if a.slot == 1:
@@ -496,20 +496,20 @@ def main(argv=None):
                 else:
                     print(f'seed {a.slot} of {n}: chain code {cc.hex()}  key {pk.hex()}  (only seed 1\'s is kept)')
             elif a.cmd == 'everyday':
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 show(screen.pages(screen.EVERYDAY, wallet=w, generation=a.generation, slots=n))
                 put_everyday(store(), w, secret_everyday_record(w, a.generation,
                                                                 dev.get_everyday_branches(a.generation, w)))
                 print(f'kept in {store().describe()}: everyday branch of wallet {w}, generation {a.generation}')
             elif a.cmd == 'pubkey':
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context, slots=n, slot=a.slot))
                 pk, hpk = dev.get_owner_keys(a.context, w, a.slot)
                 print(f'owner     {pk.hex()}')
                 print(f'hash key  {hpk.hex()}')
             elif a.cmd == 'sign':
                 check(a.context, a.message)
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 signers = tuple(range(1, m + 1))
                 show(screen.pages(screen.SIGN, wallet=w, context=a.context, message=a.message,
                                   hash32=message_hash(a.context, a.message), slots=n, threshold=m,
@@ -529,7 +529,7 @@ def main(argv=None):
                 expect = None
                 if os.path.exists(home._file(f'watchonly-{w}.json')):
                     expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 signers = tuple(range(1, m + 1))
                 show(screen.pages(screen.REPLACE, wallet=w, generation=a.generation, context=a.context,
                                   hash32=b'\0' * 4, slots=n, threshold=m, signers=signers) or [])

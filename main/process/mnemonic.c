@@ -22,8 +22,13 @@
 
 typedef enum { MNEMONIC_SIMPLE, MNEMONIC_ADVANCED, WORDLIST_PASSPHRASE } wordlist_purpose_t;
 
+// The title of the screens that take a wordlist passphrase
+static const char* passphrase_title = "Enter Passphrase";
+
 // main/process/keyset_setup.c
 bool keyset_gather(char* mnemonic, size_t len, bool* single);
+const char* keyset_first_passphrase(void);
+bool keyset_first_kept(void);
 bool keyset_apply(void);
 void keyset_discard(void);
 
@@ -705,14 +710,14 @@ static size_t get_wordlist_words(
     JADE_ASSERT(is_valid_mnemonic_length(nwords) || !is_mnemonic);
 
     const bool show_enter_btn = !is_mnemonic; // Don't show 'done' button when entering mnemonic words
-    const char* select_word_title = purpose == WORDLIST_PASSPHRASE ? "Enter Passphrase" : "Recover Wallet";
+    const char* select_word_title = purpose == WORDLIST_PASSPHRASE ? passphrase_title : "Recover Wallet";
     word_entry_ui_t ui = { 0 };
     make_word_entry_ui(&ui, show_enter_btn, select_word_title);
 
     JADE_ASSERT(ui.titletext);
     if (purpose == WORDLIST_PASSPHRASE) {
         // Fixed title for all words
-        gui_update_text(ui.titletext, "Enter Passphrase");
+        gui_update_text(ui.titletext, passphrase_title);
     }
 
     // For each word
@@ -1046,7 +1051,7 @@ bool expand_and_validate_mnemonic(
         && buf[*written - 1] == '\0' && bip39_mnemonic_validate(NULL, buf) == WALLY_OK;
 }
 
-static void get_freetext_passphrase(char* passphrase, const size_t passphrase_len)
+static void get_freetext_passphrase(const char* title, char* passphrase, const size_t passphrase_len)
 {
     JADE_ASSERT(passphrase && passphrase_len);
     passphrase[0] = '\0';
@@ -1064,7 +1069,7 @@ static void get_freetext_passphrase(char* passphrase, const size_t passphrase_le
     kb_entry.keyboards[3] = KB_REMAINING_SYMBOLS;
     kb_entry.num_kbs = 4;
 
-    make_keyboard_entry_activity(&kb_entry, "Enter Passphrase");
+    make_keyboard_entry_activity(&kb_entry, title);
     JADE_ASSERT(kb_entry.activity);
 
     SENSITIVE_PUSH(kb_entry.strdata, sizeof(kb_entry.strdata));
@@ -1085,6 +1090,22 @@ static void get_freetext_passphrase(char* passphrase, const size_t passphrase_le
     SENSITIVE_POP(kb_entry.strdata);
 }
 
+// Ask for a passphrase, as the settings choose to enter it (words from the wordlist, or free text)
+static void ask_passphrase(const char* title, char* passphrase, const size_t passphrase_len)
+{
+    if (keychain_get_passphrase_type() == PASSPHRASE_WORDLIST) {
+        // Passphrase made up only of bip39 wordlist words
+        passphrase_title = title;
+        const size_t nwords
+            = get_wordlist_words(WORDLIST_PASSPHRASE, WORDLIST_PASSPHRASE_MAX_WORDS, passphrase, passphrase_len);
+        passphrase_title = "Enter Passphrase";
+        JADE_LOGI("%u wordlist words used for passphrase", (unsigned int)nwords);
+    } else {
+        // Free-text passphrase
+        get_freetext_passphrase(title, passphrase, passphrase_len);
+    }
+}
+
 void get_passphrase(char* passphrase, const size_t passphrase_len)
 {
     JADE_ASSERT(passphrase && passphrase_len);
@@ -1095,41 +1116,39 @@ void get_passphrase(char* passphrase, const size_t passphrase_len)
         return;
     }
 
-    // Ask user to enter passphrase
-    if (keychain_get_passphrase_type() == PASSPHRASE_WORDLIST) {
-        // Passphrase made up only of bip39 wordlist words
-        const size_t nwords
-            = get_wordlist_words(WORDLIST_PASSPHRASE, WORDLIST_PASSPHRASE_MAX_WORDS, passphrase, passphrase_len);
-        JADE_LOGI("%u wordlist words used for passphrase", (unsigned int)nwords);
-    } else {
-        // Free-text passphrase
-        get_freetext_passphrase(passphrase, passphrase_len);
-    }
+#ifdef CONFIG_LIBJADE
+    // the emulator cannot type: slot 1's passphrase is a fixed one (see keyset_get_passphrase)
+    keyset_get_passphrase(1, "Enter Passphrase", passphrase, passphrase_len);
+#else
+    ask_passphrase("Enter Passphrase", passphrase, passphrase_len);
+#endif
 }
 
-bool derive_keychain(const bool temporary_restore, const char* mnemonic)
+// The passphrase of one seed of a key set, asked for under 'title' ("Passphrase 2/3", "Old seed 2").  The emulator has
+// no way to type, so there it is the fixed "pass<slot>", for the seed in that slot whichever seed it is.
+void keyset_get_passphrase(const uint8_t slot, const char* title, char* passphrase, const size_t passphrase_len)
 {
-    JADE_ASSERT(mnemonic);
-    // NOTE: mnemonic should be valid at this point for best UX
+    JADE_ASSERT(title && passphrase && passphrase_len);
+#ifdef CONFIG_LIBJADE
+    const int ret = snprintf(passphrase, passphrase_len, "pass%u", (unsigned)slot);
+    JADE_ASSERT(ret > 0 && (size_t)ret < passphrase_len);
+#else
+    (void)slot;
+    ask_passphrase(title, passphrase, passphrase_len);
+#endif
+}
 
+// Make the keychain from a mnemonic and a passphrase
+static bool derive_keychain_with(const bool temporary_restore, const char* mnemonic, const char* passphrase)
+{
     keychain_t keydata = { 0 };
     SENSITIVE_PUSH(&keydata, sizeof(keydata));
-
-    // Get any passphrase, if relevant
-    char passphrase[PASSPHRASE_MAX_LEN + 1]; // max chars plus '\0'
-    SENSITIVE_PUSH(passphrase, sizeof(passphrase));
-    passphrase[0] = '\0';
-
-    get_passphrase(passphrase, sizeof(passphrase));
-    const size_t passphrase_len = strnlen(passphrase, sizeof(passphrase));
-    JADE_ASSERT(passphrase_len < sizeof(passphrase));
 
     display_processing_message_activity();
 
     // If the mnemonic is valid derive temporary keychain from it.
     // Otherwise break/return here.
     const bool wallet_created = keychain_derive_from_mnemonic(mnemonic, passphrase, &keydata);
-    SENSITIVE_POP(passphrase);
 
     if (!wallet_created) {
         JADE_LOGE("Failed to derive wallet");
@@ -1140,6 +1159,25 @@ bool derive_keychain(const bool temporary_restore, const char* mnemonic)
         keychain_clear_network_type_restriction();
     }
     SENSITIVE_POP(&keydata);
+    return wallet_created;
+}
+
+bool derive_keychain(const bool temporary_restore, const char* mnemonic)
+{
+    JADE_ASSERT(mnemonic);
+    // NOTE: mnemonic should be valid at this point for best UX
+
+    // Get any passphrase, if relevant
+    char passphrase[PASSPHRASE_MAX_LEN + 1]; // max chars plus '\0'
+    SENSITIVE_PUSH(passphrase, sizeof(passphrase));
+    passphrase[0] = '\0';
+
+    get_passphrase(passphrase, sizeof(passphrase));
+    const size_t passphrase_len = strnlen(passphrase, sizeof(passphrase));
+    JADE_ASSERT(passphrase_len < sizeof(passphrase));
+
+    const bool wallet_created = derive_keychain_with(temporary_restore, mnemonic, passphrase);
+    SENSITIVE_POP(passphrase);
     return wallet_created;
 }
 
@@ -1322,7 +1360,9 @@ void initialise_with_mnemonic(const bool temporary_restore)
         goto cleanup;
     }
 
-    if (!derive_keychain(temporary_restore, mnemonic)) {
+    // (a key set has its passphrases already, slot 1's among them)
+    if (!(key_set ? derive_keychain_with(temporary_restore, mnemonic, keyset_first_passphrase())
+                  : derive_keychain(temporary_restore, mnemonic))) {
         // Error making wallet...
         JADE_LOGE("Failed to derive keychain from valid mnemonic");
         await_error("Failed to create wallet");
@@ -1333,9 +1373,10 @@ void initialise_with_mnemonic(const bool temporary_restore)
         goto cleanup;
     }
 
-    if (!temporary_restore) {
+    if (!temporary_restore && !(key_set && keyset_first_kept())) {
         // We need to cache the root mnemonic entropy as it is this that we will persist
         // encrypted to local flash (requiring a passphrase to derive the wallet master key).
+        // (A passphrase kept on the device is not in it: the keychain itself is stored.)
         keychain_cache_mnemonic_entropy(mnemonic);
     }
 

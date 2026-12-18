@@ -42,16 +42,34 @@ static size_t mnemonic_entropy_len = 0;
 // Cached key flags
 static uint8_t key_flags = 0;
 
-// The key set beyond slot 1 (see keychain.h): seeds of slots 2 to n, the threshold, and the device-only bits
-static uint8_t slot_seeds[KEYCHAIN_SLOTS_MAX - 1][KEYCHAIN_SLOT_SEED_LEN];
-static uint8_t slot_n = 1;
-static uint8_t slot_m = 1;
-static uint16_t slot_device_only = 0;
+// The key set beyond slot 1 (see keychain.h): the current seeds of slots 2 to n, the old seed of each slot
+// that has one, the threshold, and the device-only bits
+typedef struct {
+    keychain_seed_t cur[KEYCHAIN_SLOTS_MAX - 1];
+    keychain_seed_t old[KEYCHAIN_SLOTS_MAX];
+    uint8_t n;
+    uint8_t m;
+    uint16_t device_only;
+} slots_t;
+static slots_t kset = { .n = 1, .m = 1 };
 
-// Seeds blob, cleartext: version, n, m, device-only bits (u16 little endian), then the n - 1 seeds of slots 2 up
-#define SLOTS_BLOB_VERSION 1
-#define SLOTS_BLOB_HEADER_LEN 5
-#define SLOTS_BLOB_MAX_LEN (SLOTS_BLOB_HEADER_LEN + (KEYCHAIN_SLOTS_MAX - 1) * KEYCHAIN_SLOT_SEED_LEN)
+// Seeds blob, cleartext.  Version 1 (a board before old seeds): version, n, m, device-only bits (u16 little
+// endian), then the n - 1 seeds of slots 2 up, 64 bytes each.  Version 2: version, n, m, device-only bits (u16),
+// the number of records, then the records: slot, flags, kind, length, bytes.  A record is a current seed (slots
+// 2 to n, one each) or an old one (at most one per slot).
+#define SLOTS_BLOB_V1 1
+#define SLOTS_BLOB_V2 2
+#define SLOTS_BLOB_HEADER_LEN_V1 5
+#define SLOTS_BLOB_HEADER_LEN 6
+#define SLOT_FLAG_OLD 1
+#define SLOT_FLAG_ASK 2
+#define SLOT_KIND_ENTROPY 1 // BIP39 entropy, 16 or 32 bytes: the passphrase is asked for (flag) or empty
+#define SLOT_KIND_SEED 2 // the 64-byte BIP39 seed
+#define SLOT_KIND_MASTER 3 // 64 bytes: private key || chain code of the BIP32 master (an old slot 1 only)
+#define SLOT_RECORD_HEADER_LEN 4
+#define SLOT_RECORDS_MAX (2 * KEYCHAIN_SLOTS_MAX - 1)
+#define SLOTS_BLOB_MAX_LEN                                                                                             \
+    (SLOTS_BLOB_HEADER_LEN + SLOT_RECORDS_MAX * (SLOT_RECORD_HEADER_LEN + KEYCHAIN_SLOT_SEED_LEN))
 
 static void clear_keychain(void);
 static void clear_slots(void);
@@ -94,10 +112,9 @@ void keychain_clear(void)
 
 static void clear_slots(void)
 {
-    JADE_WALLY_VERIFY(wally_bzero(slot_seeds, sizeof(slot_seeds)));
-    slot_n = 1;
-    slot_m = 1;
-    slot_device_only = 0;
+    JADE_WALLY_VERIFY(wally_bzero(&kset, sizeof(kset)));
+    kset.n = 1;
+    kset.m = 1;
 }
 
 static void clear_keychain(void)
@@ -521,84 +538,206 @@ static bool keychain_load_and_decrypt_blob(
     return true;
 }
 
-uint8_t keychain_slot_count(void) { return slot_n; }
-uint8_t keychain_threshold(void) { return slot_m; }
-bool keychain_slot_device_only(const uint8_t slot) { return slot >= 1 && slot <= slot_n && (slot_device_only >> (slot - 1)) & 1; }
+uint8_t keychain_slot_count(void) { return kset.n; }
+uint8_t keychain_threshold(void) { return kset.m; }
+bool keychain_slot_device_only(const uint8_t slot) { return slot >= 1 && slot <= kset.n && (kset.device_only >> (slot - 1)) & 1; }
+bool keychain_slot_has_old(const uint8_t slot) { return slot >= 1 && slot <= kset.n && kset.old[slot - 1].present; }
 
-void keychain_slots_export(uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint16_t* device_only)
+bool keychain_has_old(void)
 {
-    JADE_ASSERT(device_only && (slot_n == 1 || seeds));
-    if (slot_n > 1) {
-        memcpy(seeds, slot_seeds, (size_t)(slot_n - 1) * KEYCHAIN_SLOT_SEED_LEN);
+    for (uint8_t slot = 1; slot <= kset.n; ++slot) {
+        if (kset.old[slot - 1].present) {
+            return true;
+        }
     }
-    *device_only = slot_device_only;
+    return false;
 }
 
-bool keychain_slot_master(const uint8_t slot, struct ext_key* out)
+// BIP39 seed of the words of 'entropy' with a passphrase (NULL: none)
+static bool entropy_to_seed(const uint8_t* entropy, const size_t len, const char* passphrase, uint8_t* seed)
 {
-    JADE_ASSERT(out);
-    if (slot < 1 || slot > slot_n || !keychain_data) {
+    char* words = NULL;
+    size_t written = 0;
+    if (bip39_mnemonic_from_bytes(NULL, entropy, len, &words) != WALLY_OK) {
         return false;
     }
-    if (slot == 1) {
+    SENSITIVE_PUSH(words, strlen(words));
+    const bool ok = bip39_mnemonic_to_seed(words, passphrase, seed, KEYCHAIN_SLOT_SEED_LEN, &written) == WALLY_OK
+        && written == KEYCHAIN_SLOT_SEED_LEN;
+    SENSITIVE_POP(words);
+    JADE_WALLY_VERIFY(wally_free_string(words));
+    return ok;
+}
+
+// The seed of an entropy record that is stored with the empty passphrase is derived when first needed
+static bool ensure_ready(keychain_seed_t* s)
+{
+    if (!s->ready && s->entropy_len && !s->ask) {
+        s->ready = entropy_to_seed(s->entropy, s->entropy_len, NULL, s->seed);
+    }
+    return s->ready;
+}
+
+// The master key of a seed: from a master record, else from the BIP39 seed
+static bool seed_master(keychain_seed_t* s, struct ext_key* out)
+{
+    if (!ensure_ready(s)) {
+        return false;
+    }
+    if (!s->master) {
+        return bip32_key_from_seed(s->seed, KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, out) == WALLY_OK;
+    }
+    // version, depth 0, no parent, child 0, chain code, 0 || private key
+    uint8_t ser[BIP32_SERIALIZED_LEN] = { 0x04, 0x88, 0xAD, 0xE4 };
+    memcpy(ser + 13, s->seed + 32, 32);
+    memcpy(ser + 46, s->seed, 32);
+    const bool ok = bip32_key_unserialize(ser, sizeof(ser), out) == WALLY_OK;
+    JADE_WALLY_VERIFY(wally_bzero(ser, sizeof(ser)));
+    return ok;
+}
+
+bool keychain_slot_master(const uint8_t slot, const bool old, struct ext_key* out)
+{
+    JADE_ASSERT(out);
+    if (slot < 1 || slot > kset.n || !keychain_data) {
+        return false;
+    }
+    if (!old && slot == 1) {
         memcpy(out, &keychain_data->xpriv, sizeof(*out));
         return true;
     }
-    return bip32_key_from_seed(slot_seeds[slot - 2], KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, out)
-        == WALLY_OK;
+    keychain_seed_t* const s = old ? &kset.old[slot - 1] : &kset.cur[slot - 2];
+    return s->present && seed_master(s, out);
+}
+
+// No two current seeds may hold one key: it would count as two signers and be one.  'cur' are 'count' seeds
+// of slots 2 up (or some of them), compared with each other and with slot 1, the keychain, if there is one.
+static bool current_distinct(const keychain_seed_t* cur, const uint8_t count)
+{
+    uint8_t priv[KEYCHAIN_SLOTS_MAX][32];
+    uint8_t have = 0;
+    SENSITIVE_PUSH(priv, sizeof(priv));
+    struct ext_key k;
+    SENSITIVE_PUSH(&k, sizeof(k));
+    if (keychain_data) {
+        memcpy(priv[have++], keychain_data->xpriv.priv_key + 1, 32);
+    }
+    bool ok = true;
+    for (uint8_t i = 0; ok && i < count; ++i) {
+        keychain_seed_t tmp = cur[i];
+        SENSITIVE_PUSH(&tmp, sizeof(tmp));
+        ok = seed_master(&tmp, &k);
+        SENSITIVE_POP(&tmp);
+        if (ok) {
+            memcpy(priv[have], k.priv_key + 1, 32);
+            for (uint8_t j = 0; ok && j < have; ++j) {
+                ok = memcmp(priv[have], priv[j], 32) != 0;
+            }
+            ++have;
+        }
+    }
+    SENSITIVE_POP(&k);
+    SENSITIVE_POP(priv);
+    return ok;
 }
 
 bool keychain_set_slots(
-    const uint8_t threshold, const uint16_t device_only, const uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], const uint8_t extra)
+    const uint8_t threshold, const uint16_t device_only, const keychain_seed_t* seeds, const uint8_t extra)
 {
     if (!keychain_data || extra >= KEYCHAIN_SLOTS_MAX || threshold < 1 || threshold > extra + 1
         || (extra && !seeds) || (device_only >> (extra + 1))) {
         return false;
     }
-    // No two slots may hold one key: it would count as two signers and be one
-    struct ext_key a, b;
-    SENSITIVE_PUSH(&a, sizeof(a));
-    SENSITIVE_PUSH(&b, sizeof(b));
-    bool ok = true;
-    for (uint8_t i = 0; ok && i < extra; ++i) {
-        ok = bip32_key_from_seed(seeds[i], KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, &a) == WALLY_OK
-            && memcmp(a.priv_key, keychain_data->xpriv.priv_key, sizeof(a.priv_key)) != 0;
-        for (uint8_t j = 0; ok && j < i; ++j) {
-            ok = bip32_key_from_seed(seeds[j], KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, &b) == WALLY_OK
-                && memcmp(a.priv_key, b.priv_key, sizeof(a.priv_key)) != 0;
+    for (uint8_t i = 0; i < extra; ++i) {
+        if (!seeds[i].ready || seeds[i].master) {
+            return false;
         }
     }
-    SENSITIVE_POP(&b);
-    SENSITIVE_POP(&a);
-    if (!ok) {
+    if (!current_distinct(seeds, extra)) {
         return false;
     }
     clear_slots();
-    if (extra) {
-        memcpy(slot_seeds, seeds, (size_t)extra * KEYCHAIN_SLOT_SEED_LEN);
+    for (uint8_t i = 0; i < extra; ++i) {
+        kset.cur[i] = seeds[i];
+        kset.cur[i].present = true;
     }
-    slot_n = extra + 1;
-    slot_m = threshold;
-    slot_device_only = device_only;
+    kset.n = extra + 1;
+    kset.m = threshold;
+    kset.device_only = device_only;
     return true;
 }
 
-// Encrypt and save the seeds blob, or remove it when there is one seed
+bool keychain_set_old(const uint8_t slot, const keychain_seed_t* seed)
+{
+    if (!seed || !keychain_data || slot < 1 || slot > kset.n || kset.old[slot - 1].present || !seed->ready) {
+        return false;
+    }
+    kset.old[slot - 1] = *seed;
+    kset.old[slot - 1].present = true;
+    return true;
+}
+
+// A copy of the key set, to put back if a change cannot be saved
+static slots_t* slots_snapshot(void)
+{
+    slots_t* const snap = JADE_MALLOC(sizeof(slots_t));
+    memcpy(snap, &kset, sizeof(kset));
+    return snap;
+}
+
+static void slots_discard(slots_t* snap)
+{
+    JADE_WALLY_VERIFY(wally_bzero(snap, sizeof(*snap)));
+    free(snap);
+}
+
+// Serialize the key set (version 2) into 'out' (SLOTS_BLOB_MAX_LEN bytes), returning its length
+static size_t serialize_slots(uint8_t* out)
+{
+    size_t len = SLOTS_BLOB_HEADER_LEN;
+    uint8_t count = 0;
+    for (uint8_t i = 0; i < 2 * kset.n - 1; ++i) {
+        // the current seeds of slots 2 up, then the old ones of slots 1 up
+        const bool old = i >= kset.n - 1;
+        const uint8_t slot = old ? i - (kset.n - 1) + 1 : i + 2;
+        const keychain_seed_t* const s = old ? &kset.old[slot - 1] : &kset.cur[slot - 2];
+        if (!s->present) {
+            continue;
+        }
+        const uint8_t kind = s->entropy_len ? SLOT_KIND_ENTROPY : (s->master ? SLOT_KIND_MASTER : SLOT_KIND_SEED);
+        const uint8_t* const bytes = s->entropy_len ? s->entropy : s->seed;
+        const uint8_t blen = s->entropy_len ? s->entropy_len : KEYCHAIN_SLOT_SEED_LEN;
+        out[len++] = slot;
+        out[len++] = (uint8_t)((old ? SLOT_FLAG_OLD : 0) | (s->ask ? SLOT_FLAG_ASK : 0));
+        out[len++] = kind;
+        out[len++] = blen;
+        memcpy(out + len, bytes, blen);
+        len += blen;
+        ++count;
+    }
+    out[0] = SLOTS_BLOB_V2;
+    out[1] = kset.n;
+    out[2] = kset.m;
+    out[3] = (uint8_t)(kset.device_only & 0xff);
+    out[4] = (uint8_t)(kset.device_only >> 8);
+    out[5] = count;
+    return len;
+}
+
+// Encrypt and save the seeds blob, or remove it when there is one seed and no old seed
 static bool keychain_encrypt_and_save_slots(const uint8_t* aeskey, const size_t aeslen)
 {
-    if (slot_n == 1) {
+    bool any_old = false;
+    for (uint8_t i = 0; i < kset.n; ++i) {
+        any_old = any_old || kset.old[i].present;
+    }
+    if (kset.n == 1 && !any_old) {
         storage_erase_seeds_blob();
         return true;
     }
-    const size_t clear_len = SLOTS_BLOB_HEADER_LEN + (size_t)(slot_n - 1) * KEYCHAIN_SLOT_SEED_LEN;
-    uint8_t* const clear = JADE_MALLOC(clear_len);
-    SENSITIVE_PUSH(clear, clear_len);
-    clear[0] = SLOTS_BLOB_VERSION;
-    clear[1] = slot_n;
-    clear[2] = slot_m;
-    clear[3] = (uint8_t)(slot_device_only & 0xff);
-    clear[4] = (uint8_t)(slot_device_only >> 8);
-    memcpy(clear + SLOTS_BLOB_HEADER_LEN, slot_seeds, clear_len - SLOTS_BLOB_HEADER_LEN);
+    uint8_t* const clear = JADE_MALLOC(SLOTS_BLOB_MAX_LEN);
+    SENSITIVE_PUSH(clear, SLOTS_BLOB_MAX_LEN);
+    const size_t clear_len = serialize_slots(clear);
     const size_t enc_len = ENCRYPTED_DATA_LEN(clear_len);
     uint8_t* const enc = JADE_MALLOC(enc_len);
     const bool ok = get_encrypted_blob(aeskey, aeslen, clear, clear_len, enc, enc_len)
@@ -634,27 +773,245 @@ static bool keychain_read_slots_blob(const uint8_t* aeskey, const size_t aeslen,
     return ok;
 }
 
-// Parse a cleartext seeds blob into the slots (memory)
-static bool keychain_load_slots(const uint8_t* clear, const size_t clear_len)
+// Parse a cleartext seeds blob of either version into 'out', strictly: false for anything but exactly what
+// serialize_slots makes (or a version 1 blob)
+static bool parse_slots(const uint8_t* clear, const size_t clear_len, slots_t* out)
 {
-    if (clear_len < SLOTS_BLOB_HEADER_LEN || clear[0] != SLOTS_BLOB_VERSION) {
+    if (clear_len < SLOTS_BLOB_HEADER_LEN_V1 || (clear[0] != SLOTS_BLOB_V1 && clear[0] != SLOTS_BLOB_V2)) {
         return false;
     }
+    const bool v2 = clear[0] == SLOTS_BLOB_V2;
     const uint8_t n = clear[1], m = clear[2];
     const uint16_t flags = (uint16_t)(clear[3] | (clear[4] << 8));
-    if (n < 2 || n > KEYCHAIN_SLOTS_MAX || m < 1 || m > n || clear_len != SLOTS_BLOB_HEADER_LEN + (size_t)(n - 1) * KEYCHAIN_SLOT_SEED_LEN
-        || (flags >> n)) {
+    if (n < 1 || n > KEYCHAIN_SLOTS_MAX || m < 1 || m > n || (flags >> n) || (!v2 && n < 2)) {
         return false;
     }
-    clear_slots();
-    memcpy(slot_seeds, clear + SLOTS_BLOB_HEADER_LEN, (size_t)(n - 1) * KEYCHAIN_SLOT_SEED_LEN);
-    slot_n = n;
-    slot_m = m;
-    slot_device_only = flags;
+    out->n = n;
+    out->m = m;
+    out->device_only = flags;
+    if (!v2) {
+        if (clear_len != SLOTS_BLOB_HEADER_LEN_V1 + (size_t)(n - 1) * KEYCHAIN_SLOT_SEED_LEN) {
+            return false;
+        }
+        for (uint8_t i = 0; i + 1 < n; ++i) {
+            keychain_seed_t* const s = &out->cur[i];
+            memcpy(s->seed, clear + SLOTS_BLOB_HEADER_LEN_V1 + (size_t)i * KEYCHAIN_SLOT_SEED_LEN, KEYCHAIN_SLOT_SEED_LEN);
+            s->ready = s->present = true;
+        }
+        return true;
+    }
+    if (clear_len < SLOTS_BLOB_HEADER_LEN || clear[5] > SLOT_RECORDS_MAX || (n == 1 && !clear[5])) {
+        return false;
+    }
+    size_t pos = SLOTS_BLOB_HEADER_LEN;
+    for (uint8_t r = 0; r < clear[5]; ++r) {
+        if (pos + SLOT_RECORD_HEADER_LEN > clear_len) {
+            return false;
+        }
+        const uint8_t slot = clear[pos], fl = clear[pos + 1], kind = clear[pos + 2], len = clear[pos + 3];
+        const uint8_t* const bytes = clear + pos + SLOT_RECORD_HEADER_LEN;
+        pos += SLOT_RECORD_HEADER_LEN + len;
+        const bool old = fl & SLOT_FLAG_OLD, ask = fl & SLOT_FLAG_ASK;
+        if (pos > clear_len || slot < 1 || slot > n || (fl & ~(SLOT_FLAG_OLD | SLOT_FLAG_ASK)) || (!old && slot == 1)) {
+            return false;
+        }
+        const bool entropy = kind == SLOT_KIND_ENTROPY, master = kind == SLOT_KIND_MASTER;
+        const bool good = entropy ? (len == BIP39_ENTROPY_LEN_128 || len == BIP39_ENTROPY_LEN_256)
+                                  : (len == KEYCHAIN_SLOT_SEED_LEN && !ask
+                                        && (kind == SLOT_KIND_SEED || (master && old && slot == 1)));
+        if (!good) {
+            return false;
+        }
+        keychain_seed_t* const s = old ? &out->old[slot - 1] : &out->cur[slot - 2];
+        if (s->present) {
+            return false; // twice
+        }
+        s->present = true;
+        s->ask = ask;
+        s->master = master;
+        s->ready = !entropy;
+        if (entropy) {
+            s->entropy_len = len;
+            memcpy(s->entropy, bytes, len);
+        } else {
+            memcpy(s->seed, bytes, len);
+        }
+    }
+    for (uint8_t slot = 2; slot <= n; ++slot) {
+        if (!out->cur[slot - 2].present) {
+            return false;
+        }
+    }
+    return pos == clear_len;
+}
+
+// Parse a cleartext seeds blob into the key set (memory)
+static bool keychain_load_slots(const uint8_t* clear, const size_t clear_len)
+{
+    slots_t* const parsed = JADE_CALLOC(1, sizeof(slots_t));
+    const bool ok = parse_slots(clear, clear_len, parsed);
+    if (ok) {
+        clear_slots();
+        memcpy(&kset, parsed, sizeof(kset));
+    }
+    slots_discard(parsed);
+    return ok;
+}
+
+// The current seed of slot 1 as an old seed, from the blob it was stored in (opened with the wallet key, so no
+// PIN attempt is counted).  What it is decided from facts: stored as entropy, the empty passphrase gives the
+// keychain loaded now -> no passphrase to ask; any other -> the passphrase is asked at unlock; stored as the
+// keychain itself (passphrase kept on the device) -> the master key.
+static bool retire_first(const uint8_t* aeskey, const size_t aeslen, keychain_seed_t* out)
+{
+    uint8_t enc[ENCRYPTED_DATA_LEN(SERIALIZED_KEY_LEN)];
+    uint8_t clear[AES_PADDED_LEN(SERIALIZED_KEY_LEN)];
+    size_t enc_len = 0, len = 0;
+    SENSITIVE_PUSH(clear, sizeof(clear));
+    bool ok = keychain_data && storage_get_encrypted_blob(enc, sizeof(enc), &enc_len) && enc_len > HMAC_SHA256_LEN
+        && get_decrypted_payload(aeskey, aeslen, enc, enc_len, clear, sizeof(clear), &len);
+    memset(out, 0, sizeof(*out));
+    out->present = out->ready = true;
+    if (ok && (len == BIP39_ENTROPY_LEN_128 || len == BIP39_ENTROPY_LEN_256)) {
+        uint8_t seed[KEYCHAIN_SLOT_SEED_LEN];
+        struct ext_key master;
+        SENSITIVE_PUSH(seed, sizeof(seed));
+        SENSITIVE_PUSH(&master, sizeof(master));
+        ok = keychain_data->seed_len == KEYCHAIN_SLOT_SEED_LEN && entropy_to_seed(clear, len, NULL, seed)
+            && bip32_key_from_seed(seed, sizeof(seed), BIP32_VER_MAIN_PRIVATE, 0, &master) == WALLY_OK;
+        if (ok) {
+            out->entropy_len = (uint8_t)len;
+            memcpy(out->entropy, clear, len);
+            memcpy(out->seed, keychain_data->seed, KEYCHAIN_SLOT_SEED_LEN);
+            out->ask = memcmp(master.priv_key, keychain_data->xpriv.priv_key, sizeof(master.priv_key)) != 0;
+        }
+        SENSITIVE_POP(&master);
+        SENSITIVE_POP(seed);
+    } else if (ok && len == SERIALIZED_KEY_LEN) {
+        out->master = true;
+        memcpy(out->seed, keychain_data->xpriv.priv_key + 1, 32);
+        memcpy(out->seed + 32, keychain_data->xpriv.chain_code, 32);
+    } else {
+        ok = false;
+    }
+    SENSITIVE_POP(clear);
+    return ok;
+}
+
+// Put a saved state back: memory, and the seeds blob in storage
+static void slots_put_back(slots_t* snap, const uint8_t* aeskey, const size_t aeslen)
+{
+    memcpy(&kset, snap, sizeof(kset));
+    if (!keychain_encrypt_and_save_slots(aeskey, aeslen)) {
+        JADE_LOGE("Failed to put back the key set in storage");
+    }
+    slots_discard(snap);
+}
+
+bool keychain_replace_slot(const uint8_t slot, const keychain_seed_t* seed, const bool device_only,
+    const uint8_t* aeskey, const size_t aeslen)
+{
+    if (!aeskey || aeslen != AES_KEY_LEN_256 || !keychain_data || keychain_temporary || !seed || !seed->ready
+        || seed->master || slot < 2 || slot > kset.n || kset.old[slot - 1].present) {
+        return false;
+    }
+    slots_t* const snap = slots_snapshot();
+    keychain_seed_t others[KEYCHAIN_SLOTS_MAX - 1];
+    uint8_t count = 0;
+    for (uint8_t i = 0; i + 1 < kset.n; ++i) {
+        others[count++] = i + 2 == slot ? *seed : kset.cur[i];
+    }
+    SENSITIVE_PUSH(others, sizeof(others));
+    bool ok = current_distinct(others, count);
+    SENSITIVE_POP(others);
+    if (ok) {
+        kset.old[slot - 1] = kset.cur[slot - 2];
+        kset.cur[slot - 2] = *seed;
+        kset.cur[slot - 2].present = true;
+        const uint16_t bit = (uint16_t)(1u << (slot - 1));
+        kset.device_only = device_only ? (kset.device_only | bit) : (kset.device_only & ~bit);
+        ok = keychain_encrypt_and_save_slots(aeskey, aeslen);
+    }
+    if (!ok) {
+        slots_put_back(snap, aeskey, aeslen);
+        return false;
+    }
+    slots_discard(snap);
     return true;
 }
 
-bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
+bool keychain_remove_old(const uint8_t slot, const uint8_t* aeskey, const size_t aeslen)
+{
+    if (!aeskey || aeslen != AES_KEY_LEN_256 || !keychain_data || !keychain_slot_has_old(slot)) {
+        return false;
+    }
+    slots_t* const snap = slots_snapshot();
+    JADE_WALLY_VERIFY(wally_bzero(&kset.old[slot - 1], sizeof(kset.old[0])));
+    if (!keychain_encrypt_and_save_slots(aeskey, aeslen)) {
+        slots_put_back(snap, aeskey, aeslen);
+        return false;
+    }
+    slots_discard(snap);
+    return true;
+}
+
+bool keychain_passphrase_wanted(uint8_t* slot, bool* old)
+{
+    JADE_ASSERT(slot && old);
+    for (uint8_t i = 0; i < 2 * kset.n - 1; ++i) {
+        *old = i >= kset.n - 1;
+        *slot = *old ? i - (kset.n - 1) + 1 : i + 2;
+        const keychain_seed_t* const s = *old ? &kset.old[*slot - 1] : &kset.cur[*slot - 2];
+        if (s->present && s->ask && !s->ready) {
+            return true;
+        }
+    }
+    return false;
+}
+
+keychain_seed_result_t keychain_slot_passphrase(const uint8_t slot, const bool old, const char* passphrase)
+{
+    if (!passphrase || strnlen(passphrase, PASSPHRASE_MAX_LEN + 1) > PASSPHRASE_MAX_LEN || slot < 1 || slot > kset.n
+        || (!old && slot == 1)) {
+        return KEYCHAIN_SEED_FAILED;
+    }
+    keychain_seed_t* const s = old ? &kset.old[slot - 1] : &kset.cur[slot - 2];
+    if (!s->present || !s->ask || s->ready) {
+        return KEYCHAIN_SEED_FAILED;
+    }
+    keychain_seed_t derived = *s;
+    SENSITIVE_PUSH(&derived, sizeof(derived));
+    keychain_seed_result_t ret = KEYCHAIN_SEED_FAILED;
+    if (entropy_to_seed(s->entropy, s->entropy_len, passphrase, derived.seed)) {
+        derived.ready = true;
+        ret = KEYCHAIN_SEED_OK;
+        if (!old) {
+            // as at setup: no two current seeds hold one key (the seeds not yet derived are not compared)
+            keychain_seed_t others[KEYCHAIN_SLOTS_MAX - 1];
+            uint8_t count = 0;
+            SENSITIVE_PUSH(others, sizeof(others));
+            others[count++] = derived;
+            for (uint8_t i = 0; i + 1 < kset.n; ++i) {
+                if (i + 2 != slot && kset.cur[i].present && kset.cur[i].ready) {
+                    others[count++] = kset.cur[i];
+                }
+            }
+            if (!current_distinct(others, count)) {
+                ret = KEYCHAIN_SEED_SAME;
+            }
+            SENSITIVE_POP(others);
+        }
+    }
+    if (ret == KEYCHAIN_SEED_OK) {
+        *s = derived;
+    }
+    SENSITIVE_POP(&derived);
+    return ret;
+}
+
+// Store the keychain blob alone: the cached mnemonic entropy if there is some (the wallet is passphrase-protected,
+// or has the empty passphrase and derives it at unlock), otherwise the master keychain data (classic)
+static bool keychain_store_main(const uint8_t* aeskey, const size_t aeslen)
 {
     if (!aeskey || aeslen != AES_KEY_LEN_256) {
         return false;
@@ -669,8 +1026,6 @@ bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
     uint8_t serialized[SERIALIZED_KEY_LEN];
     SENSITIVE_PUSH(serialized, sizeof(serialized));
 
-    // If we have cached mnemonic entropy, we store that (as the wallet is passphrase-protected)
-    // Otherwise we store the master keychain data (classic)
     uint8_t* p_serialized_data;
     size_t serialized_data_len;
 
@@ -691,14 +1046,21 @@ bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
     }
 
     // 2. Get as encrypted blob and save into storage
-    if (!keychain_encrypt_and_save_blob(aeskey, aeslen, p_serialized_data, serialized_data_len)) {
+    const bool ok = keychain_encrypt_and_save_blob(aeskey, aeslen, p_serialized_data, serialized_data_len);
+    SENSITIVE_POP(serialized);
+    if (!ok) {
         JADE_LOGE("Failed to encrypt and save key data");
-        SENSITIVE_POP(serialized);
+    }
+    return ok;
+}
+
+bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
+{
+    if (!keychain_store_main(aeskey, aeslen)) {
         return false;
     }
-    SENSITIVE_POP(serialized);
 
-    // 2b. The other seeds of the key set, if there are any (a lone seed removes a stale blob)
+    // 2b. The other seeds of the key set, if there are any (a lone seed with no old seed removes a stale blob)
     if (!keychain_encrypt_and_save_slots(aeskey, aeslen)) {
         JADE_LOGE("Failed to encrypt and save the key set");
         return false;
@@ -709,6 +1071,58 @@ bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
     has_encrypted_blob = true;
 
     return true;
+}
+
+bool keychain_replace_first(const keychain_t* keydata, const char* mnemonic, const passphrase_freq_t freq,
+    const bool device_only, const uint8_t userdata, const uint8_t* aeskey, const size_t aeslen)
+{
+    if (!keydata || !aeskey || aeslen != AES_KEY_LEN_256 || !keychain_data || keychain_temporary
+        || mnemonic_entropy_len || kset.old[0].present || !keychain_has_pin()) {
+        return false;
+    }
+    slots_t* const snap = slots_snapshot();
+    keychain_t* const old_keydata = JADE_MALLOC(sizeof(keychain_t));
+    memcpy(old_keydata, keychain_data, sizeof(keychain_t));
+    SENSITIVE_PUSH(old_keydata, sizeof(keychain_t));
+
+    // The current seed goes to the old place, and the new keychain takes slot 1 (a new keychain wipes the key
+    // set, which is put back around it)
+    bool ok = retire_first(aeskey, aeslen, &kset.old[0]);
+    if (ok) {
+        const uint16_t bit = 1;
+        kset.device_only = device_only ? (kset.device_only | bit) : (kset.device_only & ~bit);
+        slots_t* const work = slots_snapshot();
+        keychain_set(keydata, userdata, false);
+        memcpy(&kset, work, sizeof(kset));
+        slots_discard(work);
+        ok = current_distinct(kset.cur, kset.n - 1);
+    }
+    // The old seed is saved first: the new keychain is stored after it, and if that is interrupted slot 1's old
+    // seed is its current one, which loads and works
+    if (ok) {
+        ok = keychain_encrypt_and_save_slots(aeskey, aeslen);
+    }
+    if (ok && mnemonic) {
+        keychain_cache_mnemonic_entropy(mnemonic); // what is stored is the words' entropy, as at setup
+    }
+    ok = ok && keychain_store_main(aeskey, aeslen);
+    if (!ok) {
+        JADE_LOGE("Failed to replace seed 1");
+        keychain_set(old_keydata, userdata, false);
+        memcpy(&kset, snap, sizeof(kset));
+        if (!keychain_encrypt_and_save_slots(aeskey, aeslen)) {
+            JADE_LOGE("Failed to put back the key set in storage");
+        }
+    } else {
+        // The passphrase setting follows the seed: asked for (always) or not
+        keychain_set_passphrase_frequency(freq);
+        keychain_persist_key_flags();
+        keychain_set(keychain_get(), userdata, false); // (drops the cached entropy)
+    }
+    SENSITIVE_POP(old_keydata);
+    free(old_keydata);
+    slots_discard(snap);
+    return ok;
 }
 
 bool keychain_load(const uint8_t* aeskey, const size_t aeslen)

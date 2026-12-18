@@ -20,6 +20,7 @@
 // Wallet initialisation functions
 void initialise_with_mnemonic(bool temporary_restore);
 void get_passphrase(char* passphrase, size_t passphrase_len);
+bool keyset_ask_passphrases(void);
 
 // Whether we want to change the PIN on the next unlock
 static bool change_pin_requested = false;
@@ -330,6 +331,14 @@ static bool get_pin_load_keys(jade_process_t* process, const bool suppress_pin_c
             goto cleanup;
         }
         SENSITIVE_POP(passphrase);
+    }
+
+    // The seeds of a key set with a passphrase to ask for (the old ones too)
+    if (!keyset_ask_passphrases()) {
+        JADE_LOGE("Failed to derive a seed of the key set");
+        jade_process_reject_message(process, CBOR_RPC_INTERNAL_ERROR, "Failed to derive wallet");
+        await_error("Failed to derive wallet");
+        goto cleanup;
     }
 
     // Re-set the (loaded) keychain in order to confirm the 'source'

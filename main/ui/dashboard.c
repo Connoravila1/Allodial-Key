@@ -208,17 +208,18 @@ gui_activity_t* make_locked_settings_activity(void)
     return make_menu_activity("Options", hdrbtns, 2, menubtns, sizeof(menubtns) / sizeof(btn_data_t));
 }
 
-gui_activity_t* make_unlocked_settings_activity(const bool several_seeds)
+gui_activity_t* make_unlocked_settings_activity(const bool has_old)
 {
     btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_SETTINGS_EXIT },
         { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
 
     btn_data_t menubtns[] = { { .txt = "Device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_DEVICE },
         { .txt = "Duress PIN", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_WALLET_ERASE_PIN },
-        { .txt = "Replace seed", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_REPLACE_SEED } };
+        { .txt = "Replace seed", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_REPLACE_SEED },
+        { .txt = "Remove old seed", .font = GUI_DEFAULT_FONT, .ev_id = BTN_SETTINGS_REMOVE_OLD_SEED } };
 
-    // The third entry only when the device holds several seeds (a key set)
-    return make_menu_activity("Options", hdrbtns, 2, menubtns, several_seeds ? 3 : 2);
+    // The fourth entry only when some slot holds an old seed
+    return make_menu_activity("Options", hdrbtns, 2, menubtns, has_old ? 4 : 3);
 }
 
 gui_activity_t* make_device_settings_activity(void)

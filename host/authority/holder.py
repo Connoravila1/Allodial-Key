@@ -398,7 +398,7 @@ class DeviceHolder(Holder):
     @property
     def threshold(self):
         if self._m is None:
-            n, m, _ = self.device.key_set_info()
+            n, m = self.device.key_set_info()[:2]
             if n != self._n:
                 raise HolderError(f'the device holds {n} seeds but this computer has {self._n} everyday branches')
             self._m = m

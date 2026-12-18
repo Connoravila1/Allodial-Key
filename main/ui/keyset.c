@@ -63,4 +63,20 @@ gui_activity_t* make_keyset_replace_activity(const char* title)
     gui_set_activity_initial_selection(menubtns[0].btn);
     return act;
 }
+
+// The passphrase of one seed with words: none, asked for at every unlock, or kept on the device
+gui_activity_t* make_keyset_passphrase_activity(const char* title)
+{
+    JADE_ASSERT(title);
+    btn_data_t hdrbtns[] = { { .txt = "=", .font = JADE_SYMBOLS_16x16_FONT, .ev_id = BTN_KEYSET_BACK },
+        { .txt = NULL, .font = GUI_DEFAULT_FONT, .ev_id = GUI_BUTTON_EVENT_NONE } };
+
+    btn_data_t menubtns[] = { { .txt = "None", .font = GUI_DEFAULT_FONT, .ev_id = BTN_KEYSET_PASS_NONE },
+        { .txt = "Ask at unlock", .font = GUI_DEFAULT_FONT, .ev_id = BTN_KEYSET_PASS_ASK },
+        { .txt = "Keep on device", .font = GUI_DEFAULT_FONT, .ev_id = BTN_KEYSET_PASS_KEEP } };
+
+    gui_activity_t* const act = make_menu_activity(title, hdrbtns, 2, menubtns, 3);
+    gui_set_activity_initial_selection(menubtns[0].btn);
+    return act;
+}
 #endif // AMALGAMATED_BUILD
