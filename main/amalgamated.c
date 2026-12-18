@@ -72,6 +72,7 @@ void __wrap_abort(void);
 #include "./process/debug_clean.c"
 #include "./process/debug_set_mnemonic.c"
 #include "./process/holder.c"
+#include "./process/keyset_setup.c"
 #include "./process/mnemonic.c"
 #include "./process/process_utils.c"
 #ifdef CONFIG_ETH_USE_OPENETH
@@ -103,6 +104,7 @@ void __wrap_abort(void);
 #include "./ui/dialogs.c"
 #include "./ui/digit_entry.c"
 #include "./ui/keyboard.c"
+#include "./ui/keyset.c"
 #include "./ui/mnemonic.c"
 #ifdef CONFIG_HAS_CAMERA
 #include "./ui/qrmode.c"

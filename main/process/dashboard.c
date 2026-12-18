@@ -114,6 +114,8 @@ void authority_replace_process(void* process_ptr);
 void authority_signup_process(void* process_ptr);
 void authority_chain_process(void* process_ptr);
 void authority_contact_process(void* process_ptr);
+void authority_swap_process(void* process_ptr);
+void authority_get_keyset_process(void* process_ptr);
 void authority_add_holder_process(void* process_ptr);
 void authority_remove_holder_process(void* process_ptr);
 void authority_list_holders_process(void* process_ptr);
@@ -131,7 +133,7 @@ gui_activity_t* make_connect_to_activity(const char* device_name);
 gui_activity_t* make_startup_options_activity(void);
 gui_activity_t* make_uninitialised_settings_activity(void);
 gui_activity_t* make_locked_settings_activity(void);
-gui_activity_t* make_unlocked_settings_activity(void);
+gui_activity_t* make_unlocked_settings_activity(bool several_seeds);
 
 gui_activity_t* make_device_settings_activity(void);
 gui_activity_t* make_prefs_settings_activity(bool initialised_and_locked);
@@ -152,6 +154,9 @@ gui_activity_t* make_session_activity(void);
 // Wallet initialisation functions
 bool derive_keychain(bool temporary_restore, const char* mnemonic);
 void initialise_with_mnemonic(bool temporary_restore);
+
+// Replace one seed of the key set (keyset_setup.c)
+void keyset_replace_seed(void);
 
 // Version info reply
 void build_version_info_reply(const void* ctx, CborEncoder* container);
@@ -407,6 +412,10 @@ static void dispatch_message(jade_process_t* process)
             task_function = authority_chain_process;
         } else if (IS_METHOD("authority_contact")) {
             task_function = authority_contact_process;
+        } else if (IS_METHOD("authority_get_keyset")) {
+            task_function = authority_get_keyset_process;
+        } else if (IS_METHOD("authority_swap")) {
+            task_function = authority_swap_process;
         } else if (IS_METHOD("authority_add_holder")) {
             task_function = authority_add_holder_process;
         } else if (IS_METHOD("authority_remove_holder")) {
@@ -1014,7 +1023,7 @@ static gui_activity_t* create_settings_menu(const bool startup_menu)
         act = make_startup_options_activity();
     } else if (keychain_get()) {
         // Unlocked Jade - main settings
-        act = make_unlocked_settings_activity();
+        act = make_unlocked_settings_activity(keychain_slot_count() > 1);
     } else if (keychain_has_pin()) {
         // Locked Jade - before pin entry when saved wallet exists
         act = make_locked_settings_activity();
@@ -1138,6 +1147,10 @@ static void handle_settings(const bool startup_menu)
 
         case BTN_SETTINGS_WALLET_ERASE_PIN:
             handle_wallet_erase_pin();
+            break;
+
+        case BTN_SETTINGS_REPLACE_SEED:
+            keyset_replace_seed();
             break;
 
         case BTN_SETTINGS_RESET:

@@ -182,6 +182,39 @@ def mutate_address(rng, a):
     return rng.choice(ops)
 
 
+def mutate_entries(rng, entries, pool):
+    """A list of dicts (the key pairs of a sign-up, the signatures of an owner action) with one change: a field
+    mutated, dropped or junk, an entry dropped, repeated, emptied or given a field of another entry."""
+    m = copy.deepcopy(entries)
+    op = rng.randrange(6)
+    i = rng.randrange(len(m))
+    if op == 0 and len(m) > 1:
+        del m[i]
+    elif op == 1:
+        m.append(copy.deepcopy(m[i]))
+    elif op == 2:
+        m[i] = {}               # (a reordered list means the same, so it is not a mutation)
+    elif op == 3 and len(m) > 1:
+        j = rng.randrange(len(m))
+        f = rng.choice(list(m[i]))
+        m[i][f] = copy.deepcopy(m[j].get(f))
+    else:
+        f = rng.choice(list(m[i]))
+        v = m[i][f]
+        r = rng.random()
+        if r < .15:
+            m[i].pop(f)
+        elif r < .3:
+            m[i][f] = junk(rng)
+        elif isinstance(v, int) and not isinstance(v, bool):
+            m[i][f] = mutate_int(rng, v)
+        elif isinstance(v, str):
+            m[i][f] = mutate_hex(rng, v, [])
+        else:
+            m[i][f] = junk(rng)
+    return m
+
+
 def mutants(rng, name, body, pool, n):
     """n structure-aware mutations of a valid body; each differs from it."""
     orig = json.dumps(body, sort_keys=True)
@@ -204,6 +237,8 @@ def mutants(rng, name, body, pool, n):
                 m[k] = body[other]
             elif k == 'address':
                 m[k] = mutate_address(rng, v)
+            elif isinstance(v, list) and v and all(isinstance(e, dict) for e in v) and rng.random() < .8:
+                m[k] = mutate_entries(rng, v, pool)
             elif isinstance(v, bool) or not isinstance(v, (int, str)):
                 m[k] = junk(rng)
             elif isinstance(v, int):
@@ -284,7 +319,7 @@ class RecScenario:
         if name != 'signin':
             self.reload_equal(name)
         # replay of the very same body must now be refused
-        if name in ('signup', 'signin', 'contact', 'chain', 'replace'):
+        if name in ('signup', 'signin', 'contact', 'chain', 'replace', 'swap'):
             self.attempt(name, body, 'replay', expect_refuse=True)
         return True
 
@@ -324,7 +359,17 @@ class RecScenario:
         body = holder.replace(rec.info(), exp, holder.generation + rng.choice([1, 2, P.REPLACE_STEP]))
         self.fuzz_body('replace', body)
         self.commit('replace', body)
-        self.attempt('signin-chain', {'owner': body['owner'], 'value': '00' * 32}, 'chain after replace')
+        self.attempt('signin-chain', {'account': body['account'], 'value': '00' * 32}, 'chain after replace')
+        if holder.slot_count == 3:
+            # a seed is replaced: the other two slots swap it in, once; then the new pair signs, the old does not
+            holder.set_seed(rng.randrange(1, 4), rng.randbytes(64))
+            slot = rng.choice([s for s in (1, 2, 3) if holder.known[exp]['keys'][s - 1] != dict(
+                zip(('curve', 'hash'), (k.hex() for k in holder._slot_keys(exp, s))))] or [1])
+            body = holder.swap(rec.info(), exp, slot, rng.choice([1, 2, 1024]))
+            self.fuzz_body('swap', body)
+            if self.commit('swap', body):
+                holder.swap_applied(exp, body)
+                self.fuzz_body('contact', holder.set_contact(rec.info(), exp, 'z@example.org', 99))
         self.reload_equal('end')
 
 
@@ -337,7 +382,7 @@ def random_json_body(rng):
     name = rng.choice(list(BODY_FIELDS) + ['', 'info', 'SIGNUP', 'signup ', 'signin-chain\n', 12, None, ('signup',)])
     if rng.random() < .5:
         return name, junk(rng)
-    fields = BODY_FIELDS.get(name, ('owner',)) if isinstance(name, str) else ('owner',)
+    fields = BODY_FIELDS.get(name, ('account',)) if isinstance(name, str) else ('account',)
     return name, {f: junk(rng) for f in fields if rng.random() < .9}
 
 
@@ -346,16 +391,17 @@ def target_recognizer(rng, seconds, fnd):
     stats = {'iterations': 0, 'attempts': 0, 'valid_accepted': 0}
     seeds = [rng.randbytes(64) for _ in range(3)]
     with tempfile.TemporaryDirectory() as tmp, Seeded(rng):
-        holders = [SoftwareHolder(s) for s in seeds]
+        holders = [SoftwareHolder(s) for s in seeds] + [SoftwareHolder(seeds)]
         while not d.over():
             sc = RecScenario(rng, fnd, d, tmp, per_body=rng.choice([30, 60, 120]))
             h = rng.choice(holders)
-            h = SoftwareHolder(h.seed) if rng.random() < .5 else h     # fresh chain/generation state sometimes
+            h = SoftwareHolder(h.seeds) if rng.random() < .5 else h     # fresh chain/generation state sometimes
             h.generation = 0
+            h.kept.clear()      # a new scenario is a new recognizer: no kept branches of an earlier one's generations
             try:
                 sc.run(h)
             except Exception as e:      # noqa: BLE001
-                fnd.add('recognizer', 'scenario failed', error=repr(e))
+                fnd.add('recognizer', 'scenario failed', error=repr(e), seed=getattr(fnd, 'seed', None), iteration=stats['iterations'])
             # random JSON against a populated recognizer
             for _ in range(200):
                 name, body = random_json_body(rng)
@@ -374,9 +420,12 @@ def parse_statement(s):
     """Independent parser: statement text -> field tuple, or None."""
     t = s.split(' ')
     try:
-        if t[:3] == ['sign', 'up', 'everyday'] and t[4] == 'hash' and t[6] == 'generation' and t[8] == 'challenge' \
+        if t[:3] == ['sign', 'up', 'keys'] and t[4] == 'everyday' and t[6] == 'generation' and t[8] == 'challenge' \
                 and len(t) == 10:
             return ('signup', t[3], t[5], int(t[7]), t[9])
+        if t[0] == 'swap' and len(t) == 9 and t[1] == 'slot' and t[3] == 'curve' and t[5] == 'hash' \
+                and t[7] == 'sequence':
+            return ('swap', int(t[2]), t[4], t[6], int(t[8]))
         if t[:3] == ['sign', 'in', 'challenge'] and len(t) == 4:
             return ('signin', t[3])
         if t[0] == 'contact' and len(t) == 4 and t[2] == 'sequence':
@@ -413,11 +462,14 @@ def target_protocol(rng, seconds, fnd):
     while not d.over():
         # -- valid tuples: parse back and injectivity
         for _ in range(200):
-            kind = rng.choice(['signup', 'signin', 'contact', 'chain'])
+            kind = rng.choice(['signup', 'signin', 'contact', 'chain', 'swap'])
             b32 = lambda: rng.choice([bytes(32), b'\xff' * 32, rng.randbytes(32)])      # noqa: E731
             if kind == 'signup':
                 a, hk, g, c = b32(), b32(), rand_int(rng, P.SIGNUP_GENERATION_MAX), rng.randbytes(16)
                 tup, text = ('signup', a.hex(), hk.hex(), g, c.hex()), P.signup_statement(a, hk, g, c)
+            elif kind == 'swap':
+                sl, cv, hk, sq = rng.choice([1, 2, 3]), b32(), b32(), rand_int(rng, 2**63 - 1)
+                tup, text = ('swap', sl, cv.hex(), hk.hex(), sq), P.swap_statement(sl, cv, hk, sq)
             elif kind == 'signin':
                 c = rng.randbytes(16)
                 tup, text = ('signin', c.hex()), P.signin_statement(c)
@@ -445,6 +497,9 @@ def target_protocol(rng, seconds, fnd):
                 (P.signin_statement, lambda: (junk(rng),)),
                 (P.contact_statement, lambda: (junk(rng), junk(rng))),
                 (P.chain_statement, lambda: (junk(rng), junk(rng), junk(rng), junk(rng))),
+                (P.swap_statement, lambda: (junk(rng), junk(rng), junk(rng), junk(rng))),
+                (P.swap_statement, lambda: (rng.choice([0, 1, 3, 4, -1]), rng.randbytes(rng.choice([31, 32, 33])), rng.randbytes(32),
+                                            rand_int(rng, 2**64))),
                 (P.contact_statement, lambda: (rand_addr(rng) + rng.choice(['', ' ', '\n', '\u00e9']), rand_int(rng, 2**64))),
                 (P.chain_statement, lambda: (rand_int(rng, 2**32), rand_int(rng, 2**64), rng.randbytes(32), rand_int(rng, 2**20))),
                 (P.signup_statement, lambda: (rng.randbytes(rng.choice([31, 32, 33])), rng.randbytes(32), rand_int(rng, 2**32), rng.randbytes(rng.choice([15, 16, 17])))),
@@ -747,6 +802,7 @@ def run(target, seconds, seed):
     fnd, stats = Findings(), {}
     for name in names:
         rng = random.Random(f'{seed}/{name}')
+        fnd.seed = f'{seed}/{name}'
         stats[name] = TARGETS[name](rng, seconds / len(names), fnd)
     return stats, fnd
 

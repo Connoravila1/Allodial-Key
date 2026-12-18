@@ -14,6 +14,29 @@
 #include <secp256k1_extrakeys.h>
 #include <secp256k1_schnorrsig.h>
 
+// secp256k1 group order n, big-endian
+static const uint8_t ORDER_N[32] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xfe, 0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41 };
+
+// x := x mod n, for any 256-bit x (x < 2n, so at most one subtraction).
+// Branch-free on the value of x.
+static void reduce_mod_n(uint8_t x[32])
+{
+    uint8_t diff[32];
+    int borrow = 0;
+    for (int i = 31; i >= 0; --i) {
+        const int v = (int)x[i] - (int)ORDER_N[i] - borrow;
+        diff[i] = (uint8_t)v;
+        borrow = v < 0;
+    }
+    // borrow == 0 means x >= n: take diff
+    const uint8_t mask = (uint8_t)(borrow - 1); // 0xff if x >= n, else 0x00
+    for (size_t i = 0; i < 32; ++i) {
+        x[i] = (uint8_t)((diff[i] & mask) | (x[i] & ~mask));
+    }
+    memset(diff, 0, sizeof(diff));
+}
+
 void authority_context_words(const char* context, const size_t context_len, uint32_t words[4])
 {
     JADE_ASSERT(auth_context_valid(context, context_len));
@@ -67,17 +90,19 @@ void authority_replace_hash(const char* context, const size_t context_len, const
     JADE_WALLY_VERIFY(wally_bip340_tagged_hash(buf, n, AUTH_TAG_REPLACE, hash, AUTH_HASH_LEN));
 }
 
-// Private derivation from the keychain's BIP32 master key.  Caller has pushed 'out'.
-static bool derive_from_master(const uint32_t* path, const size_t path_len, struct ext_key* out)
+// Private derivation from the BIP32 master key of a slot of the key set (slot 1 is the keychain's own).
+// Caller has pushed 'out'.
+static bool derive_from_master(const uint8_t slot, const uint32_t* path, const size_t path_len, struct ext_key* out)
 {
-    const keychain_t* const kc = keychain_get();
-    if (!kc || kc->xpriv.depth != 0 || kc->xpriv.priv_key[0] != BIP32_FLAG_KEY_PRIVATE) {
-        return false;
-    }
-    return bip32_key_from_parent_path(
-               &kc->xpriv, path, path_len, BIP32_FLAG_KEY_PRIVATE | BIP32_FLAG_SKIP_HASH, out)
-        == WALLY_OK
+    struct ext_key master;
+    SENSITIVE_PUSH(&master, sizeof(master));
+    const bool ok = keychain_slot_master(slot, &master) && master.depth == 0
+        && master.priv_key[0] == BIP32_FLAG_KEY_PRIVATE
+        && bip32_key_from_parent_path(&master, path, path_len, BIP32_FLAG_KEY_PRIVATE | BIP32_FLAG_SKIP_HASH, out)
+            == WALLY_OK
         && out->priv_key[0] == BIP32_FLAG_KEY_PRIVATE;
+    SENSITIVE_POP(&master);
+    return ok;
 }
 
 static void owner_path(const uint32_t wallet, const char* context, const size_t context_len,
@@ -108,13 +133,13 @@ static void everyday_path(const uint32_t wallet, const uint32_t generation, cons
 }
 
 // The owner key's 32-byte secret for (wallet, context).  Caller has pushed 'privkey'.
-static bool owner_privkey(const uint32_t wallet, const char* context, const size_t context_len, uint8_t privkey[32])
+static bool owner_privkey(const uint8_t slot, const uint32_t wallet, const char* context, const size_t context_len, uint8_t privkey[32])
 {
     uint32_t path[AUTH_OWNER_PATH_LEN];
     owner_path(wallet, context, context_len, path);
     struct ext_key derived;
     SENSITIVE_PUSH(&derived, sizeof(derived));
-    const bool ok = derive_from_master(path, AUTH_OWNER_PATH_LEN, &derived);
+    const bool ok = derive_from_master(slot, path, AUTH_OWNER_PATH_LEN, &derived);
     if (ok) {
         memcpy(privkey, derived.priv_key + 1, 32);
     }
@@ -123,7 +148,7 @@ static bool owner_privkey(const uint32_t wallet, const char* context, const size
 }
 
 bool authority_owner_hashkey(
-    const uint32_t wallet, const char* context, const size_t context_len, auth_hs_key_t* key)
+    const uint8_t slot, const uint32_t wallet, const char* context, const size_t context_len, auth_hs_key_t* key)
 {
     JADE_ASSERT(wallet <= AUTH_INDEX_MAX);
     JADE_ASSERT(key);
@@ -137,7 +162,7 @@ bool authority_owner_hashkey(
     }
     struct ext_key derived;
     SENSITIVE_PUSH(&derived, sizeof(derived));
-    const bool ok = derive_from_master(path, AUTH_HASH_PATH_LEN, &derived);
+    const bool ok = derive_from_master(slot, path, AUTH_HASH_PATH_LEN, &derived);
     if (ok) {
         auth_hs_key(derived.priv_key + 1, key);
     }
@@ -157,14 +182,50 @@ static bool xonly_from_privkey(const uint8_t privkey[32], uint8_t pubkey[AUTH_PU
     return ok;
 }
 
-bool authority_owner_pubkey(
+bool authority_owner_pubkey(const uint8_t slot,
     const uint32_t wallet, const char* context, const size_t context_len, uint8_t pubkey[AUTH_PUBKEY_LEN])
 {
     JADE_ASSERT(pubkey);
     uint8_t privkey[32];
     SENSITIVE_PUSH(privkey, sizeof(privkey));
-    const bool ok = owner_privkey(wallet, context, context_len, privkey) && xonly_from_privkey(privkey, pubkey);
+    const bool ok = owner_privkey(slot, wallet, context, context_len, privkey) && xonly_from_privkey(privkey, pubkey);
     SENSITIVE_POP(privkey);
+    return ok;
+}
+
+// The everyday private key for (wallet, generation, context): with one seed that seed's key, with n > 1
+// seeds the integer TH("authority/v0/everyday-multi", k_1 || ... || k_n) mod the curve order, k_i the
+// seed i's everyday key for the context, so every seed is needed to make it (refused if zero).
+// Caller has pushed 'key'.
+static bool everyday_seckey(const uint32_t wallet, const uint32_t generation, const char* context,
+    const size_t context_len, uint8_t key[AUTH_PRIVKEY_LEN])
+{
+    const uint8_t n = keychain_slot_count();
+    uint32_t path[AUTH_EVERYDAY_PATH_LEN];
+    everyday_path(wallet, generation, context, context_len, path);
+    struct ext_key derived;
+    SENSITIVE_PUSH(&derived, sizeof(derived));
+    uint8_t keys[KEYCHAIN_SLOTS_MAX * AUTH_PRIVKEY_LEN];
+    SENSITIVE_PUSH(keys, sizeof(keys));
+    bool ok = true;
+    for (uint8_t slot = 1; ok && slot <= n; ++slot) {
+        ok = derive_from_master(slot, path, AUTH_EVERYDAY_PATH_LEN, &derived);
+        if (ok) {
+            memcpy(keys + (size_t)(slot - 1) * AUTH_PRIVKEY_LEN, derived.priv_key + 1, AUTH_PRIVKEY_LEN);
+        }
+    }
+    if (ok && n == 1) {
+        memcpy(key, keys, AUTH_PRIVKEY_LEN);
+    } else if (ok) {
+        ok = wally_bip340_tagged_hash(keys, (size_t)n * AUTH_PRIVKEY_LEN, AUTH_TAG_EVERYDAY_MULTI, key, AUTH_PRIVKEY_LEN)
+            == WALLY_OK;
+        if (ok) {
+            reduce_mod_n(key);
+            ok = secp256k1_ec_seckey_verify(wally_get_secp_context(), key); // fails only if the key is 0
+        }
+    }
+    SENSITIVE_POP(keys);
+    SENSITIVE_POP(&derived);
     return ok;
 }
 
@@ -173,13 +234,10 @@ bool authority_everyday_pubkey(const uint32_t wallet, const uint32_t generation,
 {
     JADE_ASSERT(context);
     JADE_ASSERT(pubkey);
-    uint32_t path[AUTH_EVERYDAY_PATH_LEN];
-    everyday_path(wallet, generation, context, context_len, path);
-    struct ext_key derived;
-    SENSITIVE_PUSH(&derived, sizeof(derived));
-    const bool ok = derive_from_master(path, AUTH_EVERYDAY_PATH_LEN, &derived)
-        && xonly_from_privkey(derived.priv_key + 1, pubkey);
-    SENSITIVE_POP(&derived);
+    uint8_t key[AUTH_PRIVKEY_LEN];
+    SENSITIVE_PUSH(key, sizeof(key));
+    const bool ok = everyday_seckey(wallet, generation, context, context_len, key) && xonly_from_privkey(key, pubkey);
+    SENSITIVE_POP(key);
     return ok;
 }
 
@@ -190,19 +248,14 @@ bool authority_chain_anchor(const uint32_t wallet, const uint32_t generation, co
     if (generation > AUTH_GENERATION_MAX || series > AUTH_SEQUENCE_MAX || length == 0 || length > AUTH_CHAIN_LENGTH_MAX) {
         return false;
     }
-    uint32_t path[AUTH_EVERYDAY_PATH_LEN];
-    everyday_path(wallet, generation, context, context_len, path);
-    struct ext_key derived;
-    SENSITIVE_PUSH(&derived, sizeof(derived));
     // k || be32(series), then the chain proper: the tag hash is computed once, as a tagged hash is
     // SHA256(SHA256(tag) || SHA256(tag) || data) and the chain is long
     uint8_t seed_in[AUTH_PRIVKEY_LEN + 4];
     SENSITIVE_PUSH(seed_in, sizeof(seed_in));
     uint8_t x[AUTH_HASH_LEN];
     SENSITIVE_PUSH(x, sizeof(x));
-    bool ok = derive_from_master(path, AUTH_EVERYDAY_PATH_LEN, &derived);
+    bool ok = everyday_seckey(wallet, generation, context, context_len, seed_in);
     if (ok) {
-        memcpy(seed_in, derived.priv_key + 1, AUTH_PRIVKEY_LEN);
         seed_in[AUTH_PRIVKEY_LEN] = (uint8_t)(series >> 24);
         seed_in[AUTH_PRIVKEY_LEN + 1] = (uint8_t)(series >> 16);
         seed_in[AUTH_PRIVKEY_LEN + 2] = (uint8_t)(series >> 8);
@@ -230,11 +283,10 @@ bool authority_chain_anchor(const uint32_t wallet, const uint32_t generation, co
     }
     SENSITIVE_POP(x);
     SENSITIVE_POP(seed_in);
-    SENSITIVE_POP(&derived);
     return ok;
 }
 
-bool authority_watchonly(
+bool authority_watchonly(const uint8_t slot,
     const uint32_t wallet, uint8_t chain_code[AUTH_CHAIN_CODE_LEN], uint8_t pubkey[AUTH_EC_PUBKEY_LEN])
 {
     JADE_ASSERT(wallet <= AUTH_INDEX_MAX);
@@ -244,7 +296,7 @@ bool authority_watchonly(
         AUTH_BRANCH_OWNER | BIP32_INITIAL_HARDENED_CHILD };
     struct ext_key derived;
     SENSITIVE_PUSH(&derived, sizeof(derived));
-    const bool ok = derive_from_master(path, 3, &derived);
+    const bool ok = derive_from_master(slot, path, 3, &derived);
     if (ok) {
         memcpy(chain_code, derived.chain_code, AUTH_CHAIN_CODE_LEN);
         memcpy(pubkey, derived.pub_key, AUTH_EC_PUBKEY_LEN);
@@ -253,7 +305,7 @@ bool authority_watchonly(
     return ok;
 }
 
-bool authority_everyday_branch(const uint32_t wallet, const uint32_t generation,
+bool authority_everyday_branch(const uint8_t slot, const uint32_t wallet, const uint32_t generation,
     uint8_t chain_code[AUTH_CHAIN_CODE_LEN], uint8_t privkey[AUTH_PRIVKEY_LEN])
 {
     JADE_ASSERT(chain_code);
@@ -262,7 +314,7 @@ bool authority_everyday_branch(const uint32_t wallet, const uint32_t generation,
     everyday_path(wallet, generation, NULL, 0, path);
     struct ext_key derived;
     SENSITIVE_PUSH(&derived, sizeof(derived));
-    const bool ok = derive_from_master(path, 4, &derived);
+    const bool ok = derive_from_master(slot, path, 4, &derived);
     if (ok) {
         memcpy(chain_code, derived.chain_code, AUTH_CHAIN_CODE_LEN);
         memcpy(privkey, derived.priv_key + 1, AUTH_PRIVKEY_LEN);
@@ -271,36 +323,13 @@ bool authority_everyday_branch(const uint32_t wallet, const uint32_t generation,
     return ok;
 }
 
-// secp256k1 group order n, big-endian
-static const uint8_t ORDER_N[32] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xfe, 0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41 };
-
-// x := x mod n, for any 256-bit x (x < 2n, so at most one subtraction).
-// Branch-free on the value of x.
-static void reduce_mod_n(uint8_t x[32])
-{
-    uint8_t diff[32];
-    int borrow = 0;
-    for (int i = 31; i >= 0; --i) {
-        const int v = (int)x[i] - (int)ORDER_N[i] - borrow;
-        diff[i] = (uint8_t)v;
-        borrow = v < 0;
-    }
-    // borrow == 0 means x >= n: take diff
-    const uint8_t mask = (uint8_t)(borrow - 1); // 0xff if x >= n, else 0x00
-    for (size_t i = 0; i < 32; ++i) {
-        x[i] = (uint8_t)((diff[i] & mask) | (x[i] & ~mask));
-    }
-    memset(diff, 0, sizeof(diff));
-}
-
 // k0, the committed base nonce, as in the BIP340 part of the Avila Labs
 // anti-exfil standard (bip-anti-exfil.md 0.21.0, step 2):
 //   d  = secret, negated if its point has odd y;  pk = x(d*G)
 //   t0 = d xor tagged_hash("BIP0340/aux", hc)
 //   k0 = tagged_hash("s2c/schnorr/nonce", t0 || pk || m || hc) mod n, fail if 0
 // Outputs the keypair and k0.  Caller has pushed both.
-static bool make_k0(const uint32_t wallet, const char* context, const size_t context_len,
+static bool make_k0(const uint8_t slot, const uint32_t wallet, const char* context, const size_t context_len,
     const uint8_t hash[AUTH_HASH_LEN], const uint8_t host_commitment[AUTH_COMMITMENT_LEN], secp256k1_keypair* kp,
     uint8_t k0[32])
 {
@@ -312,7 +341,7 @@ static bool make_k0(const uint32_t wallet, const char* context, const size_t con
     SENSITIVE_PUSH(privkey, sizeof(privkey));
     SENSITIVE_PUSH(buf, sizeof(buf));
 
-    bool ok = owner_privkey(wallet, context, context_len, privkey) && secp256k1_keypair_create(ctx, kp, privkey)
+    bool ok = owner_privkey(slot, wallet, context, context_len, privkey) && secp256k1_keypair_create(ctx, kp, privkey)
         && secp256k1_keypair_xonly_pub(ctx, &xpk, &parity, kp)
         && secp256k1_xonly_pubkey_serialize(ctx, buf + 32, &xpk);
     if (ok && parity) {
@@ -337,7 +366,7 @@ static bool make_k0(const uint32_t wallet, const char* context, const size_t con
     return ok;
 }
 
-bool authority_signer_commit(const uint32_t wallet, const char* context, const size_t context_len,
+bool authority_signer_commit(const uint8_t slot, const uint32_t wallet, const char* context, const size_t context_len,
     const uint8_t hash[AUTH_HASH_LEN], const uint8_t host_commitment[AUTH_COMMITMENT_LEN],
     uint8_t signer_commitment[AUTH_SIGNER_COMMITMENT_LEN])
 {
@@ -353,7 +382,7 @@ bool authority_signer_commit(const uint32_t wallet, const char* context, const s
 
     secp256k1_pubkey r0;
     size_t len = AUTH_SIGNER_COMMITMENT_LEN;
-    const bool ok = make_k0(wallet, context, context_len, hash, host_commitment, &kp, k0)
+    const bool ok = make_k0(slot, wallet, context, context_len, hash, host_commitment, &kp, k0)
         && secp256k1_ec_pubkey_create(ctx, &r0, k0)
         && secp256k1_ec_pubkey_serialize(ctx, signer_commitment, &len, &r0, SECP256K1_EC_COMPRESSED)
         && len == AUTH_SIGNER_COMMITMENT_LEN;
@@ -380,7 +409,7 @@ static int fixed_nonce(unsigned char* nonce32, const unsigned char* msg, size_t 
     return 1;
 }
 
-bool authority_sign(const uint32_t wallet, const char* context, const size_t context_len,
+bool authority_sign(const uint8_t slot, const uint32_t wallet, const char* context, const size_t context_len,
     const uint8_t hash[AUTH_HASH_LEN], const uint8_t host_commitment[AUTH_COMMITMENT_LEN],
     const uint8_t host_entropy[AUTH_ENTROPY_LEN], uint8_t sig[AUTH_SIG_LEN])
 {
@@ -408,7 +437,7 @@ bool authority_sign(const uint32_t wallet, const char* context, const size_t con
     uint8_t tweak_in[33 + AUTH_ENTROPY_LEN];
     uint8_t tweak[32];
     size_t len = sizeof(r0_ser);
-    bool ok = make_k0(wallet, context, context_len, hash, host_commitment, &kp, k)
+    bool ok = make_k0(slot, wallet, context, context_len, hash, host_commitment, &kp, k)
         && secp256k1_ec_pubkey_create(ctx, &r0, k)
         && secp256k1_ec_pubkey_serialize(ctx, r0_ser, &len, &r0, SECP256K1_EC_COMPRESSED);
     if (ok) {
@@ -445,6 +474,38 @@ bool authority_sign(const uint32_t wallet, const char* context, const size_t con
 
     SENSITIVE_POP(&kp);
     SENSITIVE_POP(k);
+    return ok;
+}
+
+// TH("authority/v0/keyset", m || n || curve_1 || hash_1 || ... || curve_n || hash_n)
+void authority_key_set_hash(const uint8_t threshold, const uint8_t n, const uint8_t pubkeys[][AUTH_PUBKEY_LEN],
+    const uint8_t hash_pubkeys[][AUTH_HS_PK_LEN], uint8_t out[AUTH_HASH_LEN])
+{
+    JADE_ASSERT(n >= 1 && n <= KEYCHAIN_SLOTS_MAX);
+    uint8_t buf[2 + KEYCHAIN_SLOTS_MAX * (AUTH_PUBKEY_LEN + AUTH_HS_PK_LEN)];
+    size_t len = 0;
+    buf[len++] = threshold;
+    buf[len++] = n;
+    for (uint8_t i = 0; i < n; ++i) {
+        memcpy(buf + len, pubkeys[i], AUTH_PUBKEY_LEN);
+        len += AUTH_PUBKEY_LEN;
+        memcpy(buf + len, hash_pubkeys[i], AUTH_HS_PK_LEN);
+        len += AUTH_HS_PK_LEN;
+    }
+    JADE_WALLY_VERIFY(wally_bip340_tagged_hash(buf, len, AUTH_TAG_KEYSET, out, AUTH_HASH_LEN));
+}
+
+bool authority_owner_slot_keys(const uint8_t slot, const uint32_t wallet, const char* context,
+    const size_t context_len, uint8_t pubkey[AUTH_PUBKEY_LEN], uint8_t hash_pubkey[AUTH_HS_PK_LEN])
+{
+    auth_hs_key_t hkey;
+    SENSITIVE_PUSH(&hkey, sizeof(hkey));
+    const bool ok = authority_owner_pubkey(slot, wallet, context, context_len, pubkey)
+        && authority_owner_hashkey(slot, wallet, context, context_len, &hkey);
+    if (ok) {
+        auth_hs_public(&hkey, hash_pubkey);
+    }
+    SENSITIVE_POP(&hkey);
     return ok;
 }
 #endif // AMALGAMATED_BUILD

@@ -82,6 +82,16 @@ def run_req_ext(reqs):
     return [json.loads(line) for line in r.stdout.splitlines()]
 
 
+def run_req_set(reqs):
+    """reqs: [(kind, wallet, generation, context, message or None, n1, n2, slots, threshold, slot, signers)]"""
+    lines = [f'{k} {w} {g} {_hex(c)} {_hex(m)} {n1} {n2} {n} {t} {sl} {",".join(map(str, sg)) or "-"}\n'
+             for k, w, g, c, m, n1, n2, n, t, sl, sg in reqs]
+    r = subprocess.run([CLI], input=''.join(lines), capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(f'C driver failed: {r.stderr[:500]}')
+    return [json.loads(line) for line in r.stdout.splitlines()]
+
+
 def run_statements(lines):
     r = subprocess.run([STATEMENT_CLI], input=''.join(line + '\n' for line in lines), capture_output=True, text=True)
     if r.returncode:
@@ -258,12 +268,16 @@ class Statements(unittest.TestCase):
         r = random.Random(11)
         reqs, want = [], []
         for _ in range(300):
-            kind = r.choice(['signup', 'chain', 'contact'])
+            kind = r.choice(['signup', 'chain', 'contact', 'swap'])
             b32 = lambda: r.choice([bytes(32), b'\xff' * 32, r.randbytes(32)])      # noqa: E731
             if kind == 'signup':
-                a, h, g, c = b32(), b32(), r.choice([0, 1, 1023, r.randrange(1024)]), r.randbytes(16)
-                reqs.append(f'signup {a.hex()} {h.hex()} {g} {c.hex()}')
-                want.append(P.signup_statement(a, h, g, c))
+                k, e, g, c = b32(), b32(), r.choice([0, 1, 1023, r.randrange(1024)]), r.randbytes(16)
+                reqs.append(f'signup {k.hex()} {e.hex()} {g} {c.hex()}')
+                want.append(P.signup_statement(k, e, g, c))
+            elif kind == 'swap':
+                slot, cu, h, seq = r.randrange(1, 16), b32(), b32(), r.choice([0, 1, 2**20, r.randrange(2**20)])
+                reqs.append(f'swap {slot} {cu.hex()} {h.hex()} {seq}')
+                want.append(P.swap_statement(slot, cu, h, seq))
             elif kind == 'chain':
                 g, s, a, n = r.randrange(1024), r.choice([0, 1, 2**20, r.randrange(2**20)]), b32(), r.choice([1, 10000, r.randrange(1, 10001)])
                 reqs.append(f'chain {g} {s} {a.hex()} {n}')
@@ -279,7 +293,7 @@ class Statements(unittest.TestCase):
     def test_out_of_range_refused(self):
         a, c = ('02' * 32), ('07' * 16)
         reqs = [f'signup {a} {a} 1024 {c}', f'signup {a} {a} 2147483647 {c}', f'signup {a} {a} 0 {"07" * 15}',
-                f'chain 1024 1 {a} 3', f'chain 0 1048577 {a} 3', f'chain 0 1 {a} 0', f'chain 0 1 {a} 10001',
+                f'swap 0 {a} {a} 1', f'swap 16 {a} {a} 1', f'swap 1 {a} {a} 1048577', f'chain 1024 1 {a} 3', f'chain 0 1048577 {a} 3', f'chain 0 1 {a} 0', f'chain 0 1 {a} 10001',
                 'contact 6d 1048577', 'contact - 1048577', 'contact 20 1',
                 f'contact {("61" * 257)} 1']
         for req, got in zip(reqs, run_statements(reqs)):
@@ -287,14 +301,14 @@ class Statements(unittest.TestCase):
 
     def test_statement_starts_refused_in_free_text(self):
         msgs = ['sign up everyday', 'sign up', 'sign in challenge x', 'sign in', 'contact none sequence 1',
-                'contact', 'chain generation 0', 'chain', 'signup', 'contacts', 'chains of thought',
+                'contact', 'chain generation 0', 'chain', 'swap slot 2', 'swap', 'swaps', 'signup', 'contacts', 'chains of thought',
                 'Sign up', ' sign up', 'x sign up', 'sign upon', 'sign inside', 'hello', 'a']
         got = run_statements([f'start {m.encode().hex() if m.strip() == m else "20" + m.strip().encode().hex()}'
                               for m in msgs])
         for m, g in zip(msgs, got):
             self.assertEqual(g['start'], P.statement_start(m), m)
-        self.assertTrue(all(g['start'] for g in got[:8]))
-        self.assertFalse(any(g['start'] for g in got[8:]))
+        self.assertTrue(all(g['start'] for g in got[:10]))
+        self.assertFalse(any(g['start'] for g in got[10:]))
 
 
 class StatementScreens(unittest.TestCase):
@@ -368,6 +382,86 @@ class StatementScreens(unittest.TestCase):
                 (screen.CONTACT, 0, 0, 'a', '-', 1048577, 0)]
         for req, cv in zip(reqs, run_req_ext(reqs)):
             self.assertIsNone(cv['pages'], req)
+
+
+class KeySetScreens(unittest.TestCase):
+    """With more than one seed every request that signs says "m of n" and which seeds sign; C and Python agree
+    page for page, every page fits, and a request naming signers that are not m distinct slots is refused."""
+
+    SETS = [(2, 2, (1, 2)), (3, 2, (1, 3)), (3, 2, (3, 1)), (5, 3, (1, 3, 5)), (15, 8, (1, 2, 3, 4, 5, 6, 7, 8)),
+            (15, 15, tuple(range(1, 16))), (15, 1, (15,)), (15, 8, (15, 14, 13, 12, 11, 10, 9, 8)), (2, 1, (2,))]
+
+    def reqs(self):
+        out = []
+        for n, m, sg in self.SETS:
+            for c in ('a', 'x' * 64):
+                for w in (0, 3):
+                    out += [(screen.SIGN, w, 0, c, 'Pay 4 USD', 0, 0, n, m, 1, sg),
+                            (screen.REPLACE, w, 9, c, None, 0, 0, n, m, 1, sg),
+                            (screen.SIGNUP, w, 1023, c, bytes(range(16)), 0, 0, n, m, 1, sg),
+                            (screen.CHAIN, w, 2, c, None, 5, 400, n, m, 1, sg),
+                            (screen.CONTACT, w, 0, c, 'me@example.org', 7, 0, n, m, 1, sg),
+                            (screen.CONTACT, w, 0, c, None, 7, 0, n, m, 1, sg),
+                            (screen.SWAP, w, 0, c, None, 1048576, 0, n, m, n, sg),
+                            (screen.SWAP, w, 0, c, None, 0, 0, n, m, 1, sg),
+                            (screen.SHARE_KEY, w, 0, c, None, 0, 0, n, m, n, ()),
+                            (screen.WATCHONLY, w, 0, None, None, 0, 0, n, m, 2, ()),
+                            (screen.EVERYDAY, w, 5, None, None, 0, 0, n, m, 1, ())]
+        return out
+
+    @staticmethod
+    def py(req):
+        k, w, g, c, m, n1, n2, n, t, sl, sg = req
+        return screen.pages(k, wallet=w, generation=g, context=c, message=m if k == screen.SIGN else None,
+                            hash32=bytes.fromhex('deadbeef'), challenge=m if k == screen.SIGNUP else None,
+                            series=n1, length=n2, sequence=n1, address=m if k == screen.CONTACT else None,
+                            slots=n, threshold=t, slot=sl, signers=sg)
+
+    def test_pages_agree_and_fit(self):
+        reqs = self.reqs()
+        for req, cv in zip(reqs, run_req_set(reqs)):
+            with self.subTest(req=req):
+                py = self.py(req)
+                self.assertEqual(cv['pages'], None if py is None else [list(p) for p in py])
+                self.assertIsNotNone(cv['pages'])
+                for _, body in cv['pages']:
+                    self.assertLessEqual(screen_lines(body), TEXT_LINES, body)
+                    self.assertLess(len(body), 100)
+
+    def test_threshold_and_signers_shown(self):
+        k, n, m, sg = screen.SIGN, 3, 2, (1, 3)
+        req = (k, 0, 0, 'a', 'hello', 0, 0, n, m, 1, sg)
+        pages = run_req_set([req])[0]['pages']
+        bodies = [b for _, b in pages]
+        self.assertIn('2 of 3 seeds sign:\n1 3', bodies)
+        self.assertLess(bodies.index('2 of 3 seeds sign:\n1 3'), len(bodies) - 1)
+        req = (screen.SWAP, 2, 0, 'bank.example', None, 9, 0, 3, 2, 2, (1, 3))
+        bodies = [b for _, b in run_req_set([req])[0]['pages']]
+        self.assertIn('Replace seed #2 at:\nbank.example', bodies)
+        self.assertIn('Sequence #9', bodies)
+        self.assertIn('2 of 3 seeds sign:\n1 3', bodies)
+        # the longest list: 15 of 15
+        req = (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 15, 15, 1, tuple(range(1, 16)))
+        bodies = [b for _, b in run_req_set([req])[0]['pages']]
+        self.assertIn('15 of 15 seeds sign:\n1 2 3 4 5\n6 7 8 9 10\n11 12 13 14 15', bodies)
+
+    def test_one_seed_reads_as_before(self):
+        for req in [(screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 1, 1, 1, ()), (screen.SIGNUP, 0, 3, 'a', bytes(16), 0, 0, 1, 1, 1, ()),
+                    (screen.SHARE_KEY, 0, 0, 'a', None, 0, 0, 1, 1, 1, ()), (screen.EVERYDAY, 0, 0, None, None, 0, 0, 1, 1, 1, ())]:
+            cv = run_req_set([req])[0]['pages']
+            plain = screen.pages(req[0], context=req[3], message=req[4] if req[0] == screen.SIGN else None,
+                                 generation=req[2], hash32=bytes.fromhex('deadbeef'),
+                                 challenge=req[4] if req[0] == screen.SIGNUP else None)
+            self.assertEqual(cv, [list(p) for p in plain])
+            self.assertFalse(any('seeds' in b for _, b in cv))
+
+    def test_bad_signers_refused(self):
+        bad = [(2, 2, (1,)), (2, 2, (1, 1)), (2, 2, (1, 3)), (3, 2, (0, 1)), (3, 2, (1, 2, 3)), (3, 2, ()),
+               (3, 4, (1, 2, 3, 3)), (16, 2, (1, 2)), (3, 0, ())]
+        reqs = [(screen.SIGN, 0, 0, 'a', 'hello', 0, 0, n, m, 1, sg) for n, m, sg in bad]
+        for req, cv in zip(reqs, run_req_set(reqs)):
+            self.assertIsNone(cv['pages'], req)
+            self.assertIsNone(self.py(req), req)
 
 
 if __name__ == '__main__':

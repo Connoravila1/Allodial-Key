@@ -19,7 +19,7 @@ from .secp import ae_host_commit, ae_host_verify, is_xonly_pubkey, parse_compres
 from . import hashsig, screen
 from . import protocol as P
 from .holder_store import HolderFileError
-from .keys import INDEX_MAX, replace_hash
+from .keys import INDEX_MAX, key_set, replace_hash
 from .message import MessageError, check, context_valid, message_hash
 
 
@@ -31,12 +31,37 @@ class DeviceError(Exception):
         self.data = data
 
 
+class KeyMismatch(DeviceError):
+    """The device answered an owner action with keys other than the ones expected for some signers (a seed
+    replaced on the device that the recognizer has not been told about).  `signers` are the positions, in the
+    list of slots asked for, of the signers whose keys differ.  Nothing was signed."""
+
+    def __init__(self, what, signers):
+        super().__init__(0, f'device used an unexpected {what}')
+        self.signers = list(signers)
+
+
 class SignupResult(NamedTuple):
-    """What the device derived and signed for an account: the keys it named in the statement."""
-    owner: bytes
-    hash_owner: bytes
+    """What the device derived and signed for an account: the keys it named in the statement, one pair per
+    slot in slot order, the threshold, the key set they make, the everyday key, and the signatures of the
+    signers (in the order they were asked)."""
+    keys: list
+    threshold: int
+    key_set: bytes
     everyday: bytes
-    signature: 'OwnerSignature'
+    signatures: list
+
+    @property
+    def owner(self) -> bytes:
+        return self.keys[0][0]
+
+    @property
+    def hash_owner(self) -> bytes:
+        return self.keys[0][1]
+
+    @property
+    def signature(self) -> 'OwnerSignature':
+        return self.signatures[0]
 
 
 class OwnerSignature(NamedTuple):
@@ -47,6 +72,17 @@ class OwnerSignature(NamedTuple):
 
 
 USER_CANCELLED = -32000
+ONE_SEED = (1,)
+
+
+def signing_slots(slots) -> tuple:
+    """The slots an owner action is signed by (docs/PROTOCOL.md section 2), one signature per slot: distinct
+    slots of 1 to 15.  The device checks that they are exactly its threshold and that it holds them."""
+    ok = isinstance(slots, (tuple, list)) and 1 <= len(slots) <= P.SLOTS_MAX and all(
+        isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= P.SLOTS_MAX for x in slots)
+    if not ok or len(set(slots)) != len(slots):
+        raise MessageError(f'the signers are 1 to {P.SLOTS_MAX} distinct slots of 1 to {P.SLOTS_MAX}: {slots!r}')
+    return tuple(slots)
 
 
 class _Serial:
@@ -268,10 +304,17 @@ class Device:
         self.next_id += 1
         self.t.write(cbor.encode({'id': str(self.next_id), 'method': 'cancel'}))
 
-    def debug_set_mnemonic(self, mnemonic: str, passphrase=None, temporary=False):
-        """Debug builds only: load a test seed without PIN setup."""
-        return self.call('debug_set_mnemonic',
-                         {'mnemonic': mnemonic, 'passphrase': passphrase, 'temporary_wallet': temporary})
+    def debug_set_mnemonic(self, mnemonic: str, passphrase=None, temporary=False, mnemonics=None, threshold=None,
+                           device_only=None):
+        """Debug builds only: load a test seed without PIN setup.  `mnemonics` (the words of slots 2 and up)
+        with `threshold` loads a key set of n = 1 + len(mnemonics) seeds; `device_only` lists the slots kept
+        on the device only."""
+        params = {'mnemonic': mnemonic, 'passphrase': passphrase, 'temporary_wallet': temporary}
+        if mnemonics:
+            params.update(mnemonics=list(mnemonics), threshold=threshold)
+            if device_only:
+                params['device_only'] = list(device_only)
+        return self.call('debug_set_mnemonic', params)
 
     @staticmethod
     def _base(wallet: int) -> dict:
@@ -279,12 +322,31 @@ class Device:
             raise MessageError('invalid wallet')
         return {'wallet': wallet} if wallet else {}
 
-    def get_owner_keys(self, context: str, wallet: int = 0):
-        """The owner key pair for a context (the device asks first):
+    def key_set_info(self):
+        """(slots n, threshold m, [device-only slots]): the key set the device holds.  No key, so the device
+        shows nothing for it."""
+        r = self.call('authority_get_keyset', timeout=10)
+        try:
+            n, m, only = r['slots'], r['threshold'], r['device_only']
+        except (TypeError, KeyError):
+            raise DeviceError(0, 'bad key set reply')
+        if not (isinstance(n, int) and 1 <= n <= P.SLOTS_MAX and isinstance(m, int) and 1 <= m <= n
+                and isinstance(only, list) and all(isinstance(x, int) and 1 <= x <= n for x in only)):
+            raise DeviceError(0, 'bad key set reply')
+        return n, m, only
+
+    @staticmethod
+    def _slot_params(slot: int) -> dict:
+        if not (isinstance(slot, int) and not isinstance(slot, bool) and 1 <= slot <= P.SLOTS_MAX):
+            raise MessageError('invalid slot')
+        return {'slot': slot} if slot != 1 else {}
+
+    def get_owner_keys(self, context: str, wallet: int = 0, slot: int = 1):
+        """The owner key pair of the seed in a slot (default 1) for a context (the device asks first):
         (curve key, hash-based key).  A recognizer stores both."""
         if not context_valid(context):
             raise MessageError('invalid context')
-        r = self.call('authority_get_pubkey', dict(self._base(wallet), context=context))
+        r = self.call('authority_get_pubkey', dict(self._base(wallet), context=context, **self._slot_params(slot)))
         try:
             pk, hpk = r['pubkey'], r['hash_pubkey']
         except (TypeError, KeyError):
@@ -294,13 +356,13 @@ class Device:
             raise DeviceError(0, 'bad pubkey reply')
         return pk, hpk
 
-    def get_pubkey(self, context: str, wallet: int = 0) -> bytes:
+    def get_pubkey(self, context: str, wallet: int = 0, slot: int = 1) -> bytes:
         """The owner's curve key for a context."""
-        return self.get_owner_keys(context, wallet)[0]
+        return self.get_owner_keys(context, wallet, slot)[0]
 
-    def get_watchonly(self, wallet: int = 0):
-        """The wallet's watch-only key: (chain code, 33-byte public key)."""
-        r = self.call('authority_get_watchonly', self._base(wallet))
+    def get_watchonly(self, wallet: int = 0, slot: int = 1):
+        """The watch-only key of the seed in a slot (default 1): (chain code, 33-byte public key)."""
+        r = self.call('authority_get_watchonly', dict(self._base(wallet), **self._slot_params(slot)))
         try:
             cc, pk = r['chain_code'], r['pubkey']
             parse_compressed(pk)
@@ -310,78 +372,158 @@ class Device:
             raise DeviceError(0, 'bad watch-only reply')
         return cc, pk
 
-    def get_everyday(self, generation: int, wallet: int = 0):
-        """The wallet's everyday branch for a generation: (chain code, private key)."""
+    def get_everyday_branches(self, generation: int, wallet: int = 0):
+        """The everyday branches of a generation, one per seed in slot order: [(chain code, private key)].
+        The everyday key for a context needs all of them (keys.everyday_seckey_from_branches)."""
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
             raise MessageError('invalid generation')
         r = self.call('authority_get_everyday', dict(self._base(wallet), generation=generation))
         try:
-            cc, k = r['chain_code'], r['privkey']
-        except (TypeError, KeyError):
+            if isinstance(r, dict) and 'branches' in r:
+                branches = [(cc, k) for cc, k in r['branches']]
+            else:
+                branches = [(r['chain_code'], r['privkey'])]
+        except (TypeError, KeyError, ValueError):
             raise DeviceError(0, 'bad everyday reply')
-        if not (isinstance(cc, bytes) and len(cc) == 32 and isinstance(k, bytes) and len(k) == 32):
+        if not (1 <= len(branches) <= P.SLOTS_MAX and all(isinstance(cc, bytes) and len(cc) == 32
+                                                         and isinstance(k, bytes) and len(k) == 32
+                                                         for cc, k in branches)):
             raise DeviceError(0, 'bad everyday reply')
-        return cc, k
+        return branches
 
-    def _owner_signature(self, method: str, params: dict, expect_id, expect_pubkey, expect_hash_pubkey):
-        """The anti-exfil exchange.  Returns (reply, OwnerSignature) only after
-        checking both signatures: the BIP340 one is valid, over the expected
-        hash, with the nonce the device committed to before seeing our
-        entropy; the hash-based one is valid, over the same hash, with the
-        randomizer fixed by the device's part (sent before our entropy) and
-        our entropy, so its every byte is determined and checked.
-        expect_id(reply) gives the hash the device must be signing."""
-        rho = os.urandom(32)
-        reply = self.call(method, dict(params, ae_host_commitment=ae_host_commit(rho)))
-        try:
-            commitment, pubkey, rid = reply['signer_commitment'], reply['pubkey'], reply['id']
-            rdev, hpk = reply['hash_rdev'], reply['hash_pubkey']
-        except (TypeError, KeyError):
-            raise DeviceError(0, 'bad commitment reply')
-        if rid != expect_id(reply):
-            raise DeviceError(0, 'device is signing something else')
-        if expect_pubkey is not None and pubkey != expect_pubkey:
-            raise DeviceError(0, 'device used an unexpected key')
-        if expect_hash_pubkey is not None and hpk != expect_hash_pubkey:
-            raise DeviceError(0, 'device used an unexpected hash key')
-        # Anti-exfil step 3: check the device's commitments before revealing rho
-        try:
-            parse_compressed(commitment)
-        except (TypeError, ValueError):
-            raise DeviceError(0, 'bad signer commitment: not revealing entropy')
-        if not (isinstance(pubkey, bytes) and is_xonly_pubkey(pubkey)):
-            raise DeviceError(0, 'bad pubkey in reply')
-        if not (isinstance(rdev, bytes) and len(rdev) == hashsig.N and isinstance(hpk, bytes)
-                and len(hpk) == hashsig.PK_LEN):
-            raise DeviceError(0, 'bad hash commitment: not revealing entropy')
-        r = self.call('authority_signature', {'ae_host_entropy': rho})
-        try:
-            sig, parts = r['signature'], r['hash_signature_parts']
-        except (TypeError, KeyError):
-            raise DeviceError(0, 'bad signature reply')
-        if not isinstance(sig, bytes) or not ae_host_verify(rid, pubkey, sig, rho, commitment):
-            raise DeviceError(0, 'anti-exfil check failed: signature rejected')
-        if not (isinstance(parts, int) and 1 <= parts <= 16):
-            raise DeviceError(0, 'bad signature reply')
-        if 'hash_signature' in r:
-            # over QR the reply carries it whole (a round trip is a code shown and a code scanned)
-            hsig = r['hash_signature']
-            if not isinstance(hsig, bytes):
-                raise DeviceError(0, 'bad hash signature')
+    def get_everyday(self, generation: int, wallet: int = 0):
+        """The everyday branch of a generation for a device with one seed: (chain code, private key)."""
+        branches = self.get_everyday_branches(generation, wallet)
+        if len(branches) != 1:
+            raise MessageError(f'this device holds {len(branches)} seeds: use get_everyday_branches')
+        return branches[0]
+
+    def _owner_signature(self, method: str, params: dict, expect_id, expect_pubkey, expect_hash_pubkey,
+                         slots=ONE_SEED, listed: bool = False):
+        """The anti-exfil exchange with each signer.  Returns (reply, [OwnerSignature per signer, in the order
+        of `slots`]) only after checking every signature: the BIP340 one is valid, over the expected
+        hash, with the nonce the device committed to before seeing our entropy; the hash-based one is
+        valid, over the same hash, with the randomizer fixed by the device's part (sent before our entropy)
+        and our entropy, so its every byte is determined and checked.  expect_id(reply) gives the hash the
+        device must be signing.  expect_pubkey and expect_hash_pubkey are None, the key of the one signer,
+        or a list with one per signer.
+
+        With one signer on slot 1 the request and replies are the single-seed ones; with more (or `listed`,
+        which a sign-up needs for the keys of every slot) the list shape described in
+        main/process/authority_rpc.c.  `reply` is the device's first reply: for the list shape with the
+        signers' own keys in 'pubkeys' and 'hash_pubkeys' (by signer), whatever the shape."""
+        slots = signing_slots(slots)
+        k = len(slots)
+        listed = listed or k != 1
+        rhos = [os.urandom(32) for _ in slots]
+        extra = {} if slots == ONE_SEED else {'signers': list(slots)}
+        if listed:
+            req = dict(params, ae_host_commitments=[ae_host_commit(r) for r in rhos], **extra)
         else:
-            hsig = b''
-            for i in range(parts):
-                chunk = self.call('authority_hash_signature', {'part': i})
-                if not isinstance(chunk, bytes):
-                    raise DeviceError(0, 'bad hash signature part')
-                hsig += chunk
-        if hsig[:hashsig.N] != hashsig.randomizer(rdev, rho) or not hashsig.verify(hpk, rid, hsig):
-            raise DeviceError(0, 'anti-exfil check failed: hash signature rejected')
-        return reply, OwnerSignature(sig, hsig)
+            req = dict(params, ae_host_commitment=ae_host_commit(rhos[0]), **extra)
+        reply = self.call(method, req)
+        try:
+            if not isinstance(reply, dict):
+                raise DeviceError(0, 'bad commitment reply')
+            try:
+                rid = reply['id']
+                if listed:
+                    signing, keys = reply['signing'], reply['keys']
+                    if not (isinstance(signing, list) and len(signing) == k and isinstance(keys, list)):
+                        raise TypeError
+                    commitments = [c for c, _ in signing]
+                    rdevs = [d for _, d in signing]
+                    if 'key_set' in reply:        # a sign-up: every slot's keys, the signers' among them
+                        pairs = [(a, b) for a, b in keys]
+                        if not all(1 <= x <= len(pairs) for x in slots):
+                            raise TypeError
+                        pubkeys = [pairs[x - 1][0] for x in slots]
+                        hpks = [pairs[x - 1][1] for x in slots]
+                    else:
+                        if len(keys) != k:
+                            raise TypeError
+                        pubkeys = [a for a, _ in keys]
+                        hpks = [b for _, b in keys]
+                else:
+                    commitments, pubkeys, rdevs, hpks = ([reply['signer_commitment']], [reply['pubkey']],
+                                                         [reply['hash_rdev']], [reply['hash_pubkey']])
+            except (TypeError, KeyError, ValueError):
+                raise DeviceError(0, 'bad commitment reply')
+            reply['pubkeys'], reply['hash_pubkeys'] = pubkeys, hpks
+            if rid != expect_id(reply):
+                raise DeviceError(0, 'device is signing something else')
+            for want, got, what in ((expect_pubkey, pubkeys, 'key'), (expect_hash_pubkey, hpks, 'hash key')):
+                if want is None:
+                    continue
+                want = [want] if isinstance(want, (bytes, bytearray)) else list(want)
+                if len(want) != k:
+                    raise MessageError(f'expected {what}s for {k} signers')
+                wrong = [i for i, (w, g) in enumerate(zip(want, got)) if w is not None and w != g]
+                if wrong:
+                    raise KeyMismatch(what, wrong)
+            # Anti-exfil step 3: check the device's commitments before revealing rho
+            for commitment, pubkey, rdev, hpk in zip(commitments, pubkeys, rdevs, hpks):
+                try:
+                    parse_compressed(commitment)
+                except (TypeError, ValueError):
+                    raise DeviceError(0, 'bad signer commitment: not revealing entropy')
+                if not (isinstance(pubkey, bytes) and is_xonly_pubkey(pubkey)):
+                    raise DeviceError(0, 'bad pubkey in reply')
+                if not (isinstance(rdev, bytes) and len(rdev) == hashsig.N and isinstance(hpk, bytes)
+                        and len(hpk) == hashsig.PK_LEN):
+                    raise DeviceError(0, 'bad hash commitment: not revealing entropy')
+            r = self.call('authority_signature', {'ae_host_entropies': rhos} if listed else {'ae_host_entropy': rhos[0]})
+            try:
+                sigs = list(r['signatures']) if listed else [r['signature']]
+                parts = r['hash_signature_parts']
+            except (TypeError, KeyError):
+                raise DeviceError(0, 'bad signature reply')
+            if len(sigs) != k:
+                raise DeviceError(0, 'bad signature reply')
+            for sig, pubkey, rho, commitment in zip(sigs, pubkeys, rhos, commitments):
+                if not isinstance(sig, bytes) or not ae_host_verify(rid, pubkey, sig, rho, commitment):
+                    raise DeviceError(0, 'anti-exfil check failed: signature rejected')
+            if not (isinstance(parts, int) and 1 <= parts <= 16):
+                raise DeviceError(0, 'bad signature reply')
+            hsigs = []
+            for j in range(k):
+                if 'hash_signature' in r and not listed:
+                    # over QR the reply carries it whole (a round trip is a code shown and a code scanned)
+                    hsig = r['hash_signature']
+                    if not isinstance(hsig, bytes):
+                        raise DeviceError(0, 'bad hash signature')
+                else:
+                    hsig = b''
+                    for i in range(parts):
+                        chunk = self.call('authority_hash_signature', dict({'part': i}, **({'signer': j} if listed else {})))
+                        if not isinstance(chunk, bytes):
+                            raise DeviceError(0, 'bad hash signature part')
+                        hsig += chunk
+                if hsig[:hashsig.N] != hashsig.randomizer(rdevs[j], rhos[j]) or not hashsig.verify(hpks[j], rid, hsig):
+                    raise DeviceError(0, 'anti-exfil check failed: hash signature rejected')
+                hsigs.append(hsig)
+        except BaseException:
+            self._abort_exchange()      # the device waits for the next message of the exchange: end it
+            raise
+        return reply, [OwnerSignature(s, h) for s, h in zip(sigs, hsigs)]
+
+    def _abort_exchange(self):
+        """End an exchange the device is waiting in (its answer to a message that is not the next one is an
+        error, and it is then free)."""
+        try:
+            self.call('cancel', timeout=10)
+        except (DeviceError, OSError, TimeoutError):
+            pass
+
+    @staticmethod
+    def _out(sigs):
+        """One signer: its OwnerSignature; more: the list"""
+        return sigs[0] if len(sigs) == 1 else sigs
 
     def sign(self, context: str, message: str, wallet: int = 0, expect_pubkey: bytes = None,
-             expect_hash_pubkey: bytes = None):
-        """Have the device sign a message with the context's owner key.
+             expect_hash_pubkey: bytes = None, slots=ONE_SEED):
+        """Have the device sign a message with the context's owner key (of each signing slot).  One signer
+        gives its OwnerSignature, more a list in the order of `slots`.
 
         Pass expect_pubkey whenever the key is known (for example from the
         watch-only key): without it the signature is checked against the key
@@ -390,18 +532,19 @@ class Device:
         check(context, message)  # don't send what the device must refuse anyway
         if P.statement_start(message):
             raise MessageError('this is a protocol statement: the device signs it only through '
-                               'signup, chain or contact, which build it from its own keys')
+                               'signup, chain, contact or swap, which build it from its own keys')
         mh = message_hash(context, message)
         if screen.pages(screen.SIGN, wallet=wallet, context=context, message=message, hash32=mh) is None:
             raise MessageError('the device cannot show this message without hiding a space '
                                '(it needs a place to break each line between two non-space characters)')
         params = dict(self._base(wallet), context=context, message=message)
-        return self._owner_signature('authority_sign', params, lambda r: mh, expect_pubkey, expect_hash_pubkey)[1]
+        return self._out(self._owner_signature('authority_sign', params, lambda r: mh, expect_pubkey,
+                                               expect_hash_pubkey, slots)[1])
 
     def replace(self, context: str, generation: int, wallet: int = 0, expect_pubkey: bytes = None,
-                expect_hash_pubkey: bytes = None):
+                expect_hash_pubkey: bytes = None, slots=ONE_SEED):
         """Have the owner key replace the context's everyday key with the one
-        from 'generation'.  Returns (new everyday key, OwnerSignature)."""
+        from 'generation'.  Returns (new everyday key, OwnerSignature or list)."""
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
@@ -414,44 +557,61 @@ class Device:
             return replace_hash(context, generation, epk)
 
         params = dict(self._base(wallet), context=context, generation=generation)
-        reply, sig = self._owner_signature('authority_replace', params, expect_id, expect_pubkey, expect_hash_pubkey)
-        return reply['everyday_pubkey'], sig
+        reply, sigs = self._owner_signature('authority_replace', params, expect_id, expect_pubkey,
+                                            expect_hash_pubkey, slots)
+        return reply['everyday_pubkey'], self._out(sigs)
 
     def signup(self, context: str, generation: int, challenge: bytes, wallet: int = 0, expect_pubkey: bytes = None,
-               expect_hash_pubkey: bytes = None) -> SignupResult:
-        """Create an account: the device derives its own everyday key for (generation, context) and its own
-        hash-based owner key, composes the sign-up statement from them and the challenge, and signs it.  The
-        statement is rebuilt here from the keys the device reports and must hash to what it signed, so the host
-        cannot name a key.  The caller checks that the everyday key is the one it expects (the host holding the
-        branch for this generation derives it too)."""
+               expect_hash_pubkey: bytes = None, slots=ONE_SEED, key_set_info=None) -> SignupResult:
+        """Create an account: the device derives its own everyday key for (generation, context) and the owner
+        key pair of every seed, composes the sign-up statement from them, the threshold and the challenge,
+        and signs it.  The statement is rebuilt here from the keys the device reports and must hash to what
+        it signed, so the host cannot name a key.  The caller checks that the everyday key is the one it
+        expects (the host holding the branches for this generation derives it too).  With one seed the
+        statement names the key set of its one key pair.  `key_set_info` (slots, threshold) is what the device
+        holds (key_set_info()); without it the device is asked."""
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
             raise MessageError('invalid generation')
         challenge = P.bytes_field(challenge, P.CHALLENGE_LEN, 'challenge')
+        n, m = (key_set_info or self.key_set_info())[:2]
 
         def statement(reply):
             epk = reply.get('everyday_pubkey') if isinstance(reply, dict) else None
-            hpk = reply.get('hash_pubkey') if isinstance(reply, dict) else None
-            if not (isinstance(epk, bytes) and is_xonly_pubkey(epk) and isinstance(hpk, bytes)
-                    and len(hpk) == hashsig.PK_LEN):
+            if not (isinstance(epk, bytes) and is_xonly_pubkey(epk)):
                 raise DeviceError(0, 'bad keys in reply')
-            return P.signup_statement(epk, hpk, generation, challenge)
+            if n > 1:
+                keys = [(a, b) for a, b in reply['keys']]
+                if len(keys) != n or reply.get('threshold') != m or not all(
+                        isinstance(a, bytes) and is_xonly_pubkey(a) and isinstance(b, bytes) and len(b) == hashsig.PK_LEN
+                        for a, b in keys):
+                    raise DeviceError(0, 'bad keys in reply')
+            else:
+                keys = [(reply['pubkey'], reply['hash_pubkey'])]
+                if not (isinstance(keys[0][0], bytes) and is_xonly_pubkey(keys[0][0]) and isinstance(keys[0][1], bytes)
+                        and len(keys[0][1]) == hashsig.PK_LEN):
+                    raise DeviceError(0, 'bad keys in reply')
+            ks = key_set(keys, m)
+            if 'key_set' in reply and reply['key_set'] != ks:
+                raise DeviceError(0, 'the device\'s key set is not the one of its keys')
+            reply['all_keys'], reply['the_key_set'] = keys, ks
+            return P.signup_statement(ks, epk, generation, challenge)
 
         if screen.pages(screen.SIGNUP, wallet=wallet, generation=generation, context=context, challenge=challenge,
-                        hash32=bytes(32)) is None:
+                        hash32=bytes(32), slots=n, threshold=m, signers=slots) is None:
             raise MessageError('the device cannot show this request')
         params = dict(self._base(wallet), context=context, generation=generation, challenge=challenge)
-        reply, sig = self._owner_signature('authority_signup', params,
-                                           lambda r: message_hash(context, statement(r)),
-                                           expect_pubkey, expect_hash_pubkey)
-        return SignupResult(reply['pubkey'], reply['hash_pubkey'], reply['everyday_pubkey'], sig)
+        reply, sigs = self._owner_signature('authority_signup', params,
+                                            lambda r: message_hash(context, statement(r)),
+                                            expect_pubkey, expect_hash_pubkey, slots, listed=n > 1)
+        return SignupResult(reply['all_keys'], m, reply['the_key_set'], reply['everyday_pubkey'], sigs)
 
     def chain(self, context: str, generation: int, series: int, length: int, wallet: int = 0,
-              expect_pubkey: bytes = None, expect_hash_pubkey: bytes = None):
+              expect_pubkey: bytes = None, expect_hash_pubkey: bytes = None, slots=ONE_SEED):
         """Register a sign-in chain: the device derives the everyday key for (generation, context), the chain
         from it (docs/PROTOCOL.md section 6) and its anchor, and signs the statement naming them.  Returns
-        (anchor, OwnerSignature); the caller compares the anchor with the one it computes from the same key."""
+        (anchor, OwnerSignature or list); the caller compares the anchor with the one it computes from the same key."""
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
@@ -471,13 +631,13 @@ class Device:
                         length=length, hash32=bytes(32)) is None:
             raise MessageError('the device cannot show this request')
         params = dict(self._base(wallet), context=context, generation=generation, series=series, length=length)
-        reply, sig = self._owner_signature('authority_chain', params,
-                                           lambda r: message_hash(context, statement(r)),
-                                           expect_pubkey, expect_hash_pubkey)
-        return reply['anchor'], sig
+        reply, sigs = self._owner_signature('authority_chain', params,
+                                            lambda r: message_hash(context, statement(r)),
+                                            expect_pubkey, expect_hash_pubkey, slots)
+        return reply['anchor'], self._out(sigs)
 
     def contact(self, context: str, address: str, sequence: int, wallet: int = 0, expect_pubkey: bytes = None,
-                expect_hash_pubkey: bytes = None):
+                expect_hash_pubkey: bytes = None, slots=ONE_SEED):
         """Set the contact address (P.NO_CONTACT removes it): shown on the device as an address and a number,
         and signed as `contact <address> sequence <n>`."""
         if not context_valid(context):
@@ -491,4 +651,34 @@ class Device:
                         hash32=mh) is None:
             raise MessageError('the device cannot show this request')
         params = dict(self._base(wallet), context=context, address=address, sequence=sequence)
-        return self._owner_signature('authority_contact', params, lambda r: mh, expect_pubkey, expect_hash_pubkey)[1]
+        return self._out(self._owner_signature('authority_contact', params, lambda r: mh, expect_pubkey,
+                                               expect_hash_pubkey, slots)[1])
+
+    def swap(self, context: str, slot: int, curve: bytes, hash_pk: bytes, sequence: int, wallet: int = 0,
+             expect_pubkey=None, expect_hash_pubkey=None, slots=ONE_SEED):
+        """Tell a recognizer that the seed now in `slot` has replaced the one it knows: the device composes
+        `swap slot <i> curve <c> hash <h> sequence <n>` from the keys of the seed it holds in the slot and
+        signs it with `slots` (m current slots).  `curve` and `hash_pk` are the keys the caller expects for the
+        slot (get_owner_keys): the statement is rebuilt here from them and must hash to what the device signed.
+        Returns the OwnerSignature (or list) of the signers."""
+        if not context_valid(context):
+            raise MessageError('invalid context')
+        if not (isinstance(sequence, int) and 0 <= sequence <= P.DEVICE_SEQUENCE_MAX):
+            raise MessageError('invalid sequence')
+        n, m = self.key_set_info()[:2]
+        statement = P.swap_statement(slot, curve, hash_pk, sequence)
+        mh = message_hash(context, statement)
+        if screen.pages(screen.SWAP, wallet=wallet, context=context, sequence=sequence, hash32=mh, slots=n,
+                        threshold=m, slot=slot, signers=slots) is None:
+            raise MessageError('the device cannot show this request')
+
+        def expect_id(reply):
+            sk = reply.get('slot_keys') if isinstance(reply, dict) else None
+            if sk != [[curve, hash_pk]]:
+                raise DeviceError(0, 'the device\'s keys for the slot are not the ones expected')
+            return mh
+
+        params = dict(self._base(wallet), context=context, slot=slot, sequence=sequence)
+        reply, sigs = self._owner_signature('authority_swap', params, expect_id, expect_pubkey,
+                                            expect_hash_pubkey, slots)
+        return self._out(sigs)

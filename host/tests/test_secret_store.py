@@ -216,6 +216,26 @@ class FileStoreBase(unittest.TestCase):
 
 
 class FileStoreTests(FileStoreBase):
+    def test_everyday_branches_of_several_seeds_in_files(self):
+        one = S.everyday_record(0, 2, [(bytes.fromhex('11' * 32), bytes.fromhex('22' * 32))])
+        self.assertEqual(json.dumps(one, indent=1).encode(), EVERYDAY)       # one seed: the record as it was
+        for n in (3, 5, 15):
+            branches = [(os.urandom(32), os.urandom(32)) for _ in range(n)]
+            S.put_everyday(self.fs, 1, S.everyday_record(1, 7, branches))
+            path = os.path.join(self.dir, 'everyday-1.json')
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertEqual(S.record_branches(S.get_everyday(self.fs, 1)), branches)
+        for bad in ([], [(bytes(32), bytes(32))] * 16, [(bytes(31), bytes(32))]):
+            with self.assertRaises(S.SecretStoreError):
+                S.everyday_record(0, 0, bad)
+        with self.assertRaises(S.SecretStoreError):
+            S.record_branches({'branches': [{'chain_code': '00' * 32, 'privkey': '00' * 32}]})
+        with self.assertRaises(S.SecretStoreError):
+            S.record_branches({})
+        # the one-seed CLI refuses a record of several, and says why
+        with self.assertRaises(SystemExit):
+            cli.everyday(self.fs, 1)
+
     def test_everyday_file_as_before(self):
         self.fs.put('everyday', '0', EVERYDAY)
         path = os.path.join(self.dir, 'everyday-0.json')
@@ -450,6 +470,17 @@ class TestRealKeyring(unittest.TestCase):
         self.assertIsNone(self.store.get('holder', hid))
         self.assertEqual(self.store.names('holder'), [])
         self.store.delete('holder', hid)                          # deleting nothing is fine
+
+    def test_everyday_branches_of_several_seeds(self):
+        """One secret per wallet whatever the number of seeds: three branches in the keyring, read back whole."""
+        branches = [(os.urandom(32), os.urandom(32)) for _ in range(3)]
+        S.put_everyday(self.store, 9, S.everyday_record(9, 4, branches))
+        d = S.get_everyday(self.store, 9)
+        self.assertEqual((d['wallet'], d['generation']), (9, 4))
+        self.assertEqual(S.record_branches(d), branches)
+        self.assertEqual(self.store.names('everyday'), ['9'])
+        self.store.delete('everyday', '9')
+        self.assertIsNone(S.get_everyday(self.store, 9))
 
     def test_put_reads_back_and_raises_on_difference(self):
         hid = os.urandom(16).hex()

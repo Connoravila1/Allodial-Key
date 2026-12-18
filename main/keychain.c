@@ -42,7 +42,19 @@ static size_t mnemonic_entropy_len = 0;
 // Cached key flags
 static uint8_t key_flags = 0;
 
+// The key set beyond slot 1 (see keychain.h): seeds of slots 2 to n, the threshold, and the device-only bits
+static uint8_t slot_seeds[KEYCHAIN_SLOTS_MAX - 1][KEYCHAIN_SLOT_SEED_LEN];
+static uint8_t slot_n = 1;
+static uint8_t slot_m = 1;
+static uint16_t slot_device_only = 0;
+
+// Seeds blob, cleartext: version, n, m, device-only bits (u16 little endian), then the n - 1 seeds of slots 2 up
+#define SLOTS_BLOB_VERSION 1
+#define SLOTS_BLOB_HEADER_LEN 5
+#define SLOTS_BLOB_MAX_LEN (SLOTS_BLOB_HEADER_LEN + (KEYCHAIN_SLOTS_MAX - 1) * KEYCHAIN_SLOT_SEED_LEN)
+
 static void clear_keychain(void);
+static void clear_slots(void);
 
 void keychain_set(const keychain_t* src, const uint8_t userdata, const bool temporary)
 {
@@ -76,7 +88,16 @@ void keychain_set(const keychain_t* src, const uint8_t userdata, const bool temp
 void keychain_clear(void)
 {
     clear_keychain();
+    clear_slots();
     keychain_clear_wallet_key();
+}
+
+static void clear_slots(void)
+{
+    JADE_WALLY_VERIFY(wally_bzero(slot_seeds, sizeof(slot_seeds)));
+    slot_n = 1;
+    slot_m = 1;
+    slot_device_only = 0;
 }
 
 static void clear_keychain(void)
@@ -84,6 +105,9 @@ static void clear_keychain(void)
     if (keychain_data) {
         JADE_WALLY_VERIFY(wally_bzero(keychain_data, sizeof(keychain_t)));
         keychain_data = NULL;
+        // A keychain that replaces another is a new wallet.  (Slots loaded before a passphrase
+        // completes the keychain are kept: keychain_data is not set then.)
+        clear_slots();
     }
 
     // Clear any mnemonic entropy we may have been holding
@@ -497,6 +521,139 @@ static bool keychain_load_and_decrypt_blob(
     return true;
 }
 
+uint8_t keychain_slot_count(void) { return slot_n; }
+uint8_t keychain_threshold(void) { return slot_m; }
+bool keychain_slot_device_only(const uint8_t slot) { return slot >= 1 && slot <= slot_n && (slot_device_only >> (slot - 1)) & 1; }
+
+void keychain_slots_export(uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint16_t* device_only)
+{
+    JADE_ASSERT(device_only && (slot_n == 1 || seeds));
+    if (slot_n > 1) {
+        memcpy(seeds, slot_seeds, (size_t)(slot_n - 1) * KEYCHAIN_SLOT_SEED_LEN);
+    }
+    *device_only = slot_device_only;
+}
+
+bool keychain_slot_master(const uint8_t slot, struct ext_key* out)
+{
+    JADE_ASSERT(out);
+    if (slot < 1 || slot > slot_n || !keychain_data) {
+        return false;
+    }
+    if (slot == 1) {
+        memcpy(out, &keychain_data->xpriv, sizeof(*out));
+        return true;
+    }
+    return bip32_key_from_seed(slot_seeds[slot - 2], KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, out)
+        == WALLY_OK;
+}
+
+bool keychain_set_slots(
+    const uint8_t threshold, const uint16_t device_only, const uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], const uint8_t extra)
+{
+    if (!keychain_data || extra >= KEYCHAIN_SLOTS_MAX || threshold < 1 || threshold > extra + 1
+        || (extra && !seeds) || (device_only >> (extra + 1))) {
+        return false;
+    }
+    // No two slots may hold one key: it would count as two signers and be one
+    struct ext_key a, b;
+    SENSITIVE_PUSH(&a, sizeof(a));
+    SENSITIVE_PUSH(&b, sizeof(b));
+    bool ok = true;
+    for (uint8_t i = 0; ok && i < extra; ++i) {
+        ok = bip32_key_from_seed(seeds[i], KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, &a) == WALLY_OK
+            && memcmp(a.priv_key, keychain_data->xpriv.priv_key, sizeof(a.priv_key)) != 0;
+        for (uint8_t j = 0; ok && j < i; ++j) {
+            ok = bip32_key_from_seed(seeds[j], KEYCHAIN_SLOT_SEED_LEN, BIP32_VER_MAIN_PRIVATE, 0, &b) == WALLY_OK
+                && memcmp(a.priv_key, b.priv_key, sizeof(a.priv_key)) != 0;
+        }
+    }
+    SENSITIVE_POP(&b);
+    SENSITIVE_POP(&a);
+    if (!ok) {
+        return false;
+    }
+    clear_slots();
+    if (extra) {
+        memcpy(slot_seeds, seeds, (size_t)extra * KEYCHAIN_SLOT_SEED_LEN);
+    }
+    slot_n = extra + 1;
+    slot_m = threshold;
+    slot_device_only = device_only;
+    return true;
+}
+
+// Encrypt and save the seeds blob, or remove it when there is one seed
+static bool keychain_encrypt_and_save_slots(const uint8_t* aeskey, const size_t aeslen)
+{
+    if (slot_n == 1) {
+        storage_erase_seeds_blob();
+        return true;
+    }
+    const size_t clear_len = SLOTS_BLOB_HEADER_LEN + (size_t)(slot_n - 1) * KEYCHAIN_SLOT_SEED_LEN;
+    uint8_t* const clear = JADE_MALLOC(clear_len);
+    SENSITIVE_PUSH(clear, clear_len);
+    clear[0] = SLOTS_BLOB_VERSION;
+    clear[1] = slot_n;
+    clear[2] = slot_m;
+    clear[3] = (uint8_t)(slot_device_only & 0xff);
+    clear[4] = (uint8_t)(slot_device_only >> 8);
+    memcpy(clear + SLOTS_BLOB_HEADER_LEN, slot_seeds, clear_len - SLOTS_BLOB_HEADER_LEN);
+    const size_t enc_len = ENCRYPTED_DATA_LEN(clear_len);
+    uint8_t* const enc = JADE_MALLOC(enc_len);
+    const bool ok = get_encrypted_blob(aeskey, aeslen, clear, clear_len, enc, enc_len)
+        && storage_set_seeds_blob(enc, enc_len);
+    SENSITIVE_POP(clear);
+    free(clear);
+    free(enc);
+    return ok;
+}
+
+bool keychain_store_slots(const uint8_t* aeskey, const size_t aeslen)
+{
+    if (!aeskey || aeslen != AES_KEY_LEN_256 || !keychain_data) {
+        return false;
+    }
+    return keychain_encrypt_and_save_slots(aeskey, aeslen);
+}
+
+// Read the seeds blob (if there is one) and decrypt it into 'clear'.  'present' says whether one was stored;
+// false is returned if one is stored but cannot be opened with the key.
+static bool keychain_read_slots_blob(const uint8_t* aeskey, const size_t aeslen, uint8_t* clear,
+    const size_t clear_max, size_t* clear_len, bool* present)
+{
+    const size_t enc_max = ENCRYPTED_DATA_LEN(SLOTS_BLOB_MAX_LEN);
+    uint8_t* const enc = JADE_MALLOC(enc_max);
+    size_t enc_len = 0;
+    *present = storage_get_seeds_blob(enc, enc_max, &enc_len);
+    bool ok = true;
+    if (*present) {
+        ok = enc_len > HMAC_SHA256_LEN && get_decrypted_payload(aeskey, aeslen, enc, enc_len, clear, clear_max, clear_len);
+    }
+    free(enc);
+    return ok;
+}
+
+// Parse a cleartext seeds blob into the slots (memory)
+static bool keychain_load_slots(const uint8_t* clear, const size_t clear_len)
+{
+    if (clear_len < SLOTS_BLOB_HEADER_LEN || clear[0] != SLOTS_BLOB_VERSION) {
+        return false;
+    }
+    const uint8_t n = clear[1], m = clear[2];
+    const uint16_t flags = (uint16_t)(clear[3] | (clear[4] << 8));
+    if (n < 2 || n > KEYCHAIN_SLOTS_MAX || m < 1 || m > n || clear_len != SLOTS_BLOB_HEADER_LEN + (size_t)(n - 1) * KEYCHAIN_SLOT_SEED_LEN
+        || (flags >> n)) {
+        return false;
+    }
+    clear_slots();
+    memcpy(slot_seeds, clear + SLOTS_BLOB_HEADER_LEN, (size_t)(n - 1) * KEYCHAIN_SLOT_SEED_LEN);
+    slot_n = n;
+    slot_m = m;
+    slot_device_only = flags;
+    return true;
+}
+
 bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
 {
     if (!aeskey || aeslen != AES_KEY_LEN_256) {
@@ -541,6 +698,12 @@ bool keychain_store(const uint8_t* aeskey, const size_t aeslen)
     }
     SENSITIVE_POP(serialized);
 
+    // 2b. The other seeds of the key set, if there are any (a lone seed removes a stale blob)
+    if (!keychain_encrypt_and_save_slots(aeskey, aeslen)) {
+        JADE_LOGE("Failed to encrypt and save the key set");
+        return false;
+    }
+
     // 3. Clear main/test network restriction and cache that we have encrypted keys
     keychain_clear_network_type_restriction();
     has_encrypted_blob = true;
@@ -573,6 +736,27 @@ bool keychain_load(const uint8_t* aeskey, const size_t aeslen)
         JADE_LOGE("Failed to load and decrypt blob from storage");
         SENSITIVE_POP(serialized);
         return false;
+    }
+
+    // 1b. The other seeds of the key set, if the device has more than one (opened with the same key)
+    {
+        uint8_t* const sclear = JADE_MALLOC(AES_PADDED_LEN(SLOTS_BLOB_MAX_LEN));
+        SENSITIVE_PUSH(sclear, AES_PADDED_LEN(SLOTS_BLOB_MAX_LEN));
+        size_t sclear_len = 0;
+        bool present = false;
+        const bool ok = keychain_read_slots_blob(aeskey, aeslen, sclear, AES_PADDED_LEN(SLOTS_BLOB_MAX_LEN), &sclear_len, &present)
+            && (!present || keychain_load_slots(sclear, sclear_len));
+        SENSITIVE_POP(sclear);
+        free(sclear);
+        if (!ok) {
+            JADE_LOGE("Failed to load the key set");
+            clear_slots();
+            SENSITIVE_POP(serialized);
+            return false;
+        }
+        if (!present) {
+            clear_slots();
+        }
     }
 
     // 2. Cache mnemonic entropy or deserialise keychain
@@ -623,9 +807,32 @@ bool keychain_reencrypt(
         return false;
     }
 
+    // 1b. The other seeds of the key set, opened with the current key, to go under the new one
+    uint8_t* const sclear = JADE_MALLOC(AES_PADDED_LEN(SLOTS_BLOB_MAX_LEN));
+    SENSITIVE_PUSH(sclear, AES_PADDED_LEN(SLOTS_BLOB_MAX_LEN));
+    size_t sclear_len = 0;
+    bool present = false;
+    if (!keychain_read_slots_blob(curr_aeskey, curr_aeslen, sclear, AES_PADDED_LEN(SLOTS_BLOB_MAX_LEN), &sclear_len, &present)) {
+        JADE_LOGE("Failed to open the key set");
+        SENSITIVE_POP(sclear);
+        free(sclear);
+        SENSITIVE_POP(serialized);
+        return false;
+    }
+
     // 3. Re-encrypt blob (new key) and save to flash storage
     // 2. Get as (re-)encrypted blob (new key) and save into storage
-    if (!keychain_encrypt_and_save_blob(new_aeskey, new_aeslen, serialized, serialized_data_len)) {
+    bool saved = keychain_encrypt_and_save_blob(new_aeskey, new_aeslen, serialized, serialized_data_len);
+    if (saved && present) {
+        const size_t enc_len = ENCRYPTED_DATA_LEN(sclear_len);
+        uint8_t* const enc = JADE_MALLOC(enc_len);
+        saved = get_encrypted_blob(new_aeskey, new_aeslen, sclear, sclear_len, enc, enc_len)
+            && storage_set_seeds_blob(enc, enc_len);
+        free(enc);
+    }
+    SENSITIVE_POP(sclear);
+    free(sclear);
+    if (!saved) {
         JADE_LOGE("Failed to encrypt and save key data");
         SENSITIVE_POP(serialized);
         return false;
@@ -752,6 +959,7 @@ uint8_t keychain_pin_attempts_remaining(void) { return storage_get_counter(); }
 void keychain_erase_encrypted(void)
 {
     storage_erase_encrypted_blob();
+    clear_slots();
     storage_erase_holders();
     keychain_clear_network_type_restriction();
     has_encrypted_blob = false;

@@ -34,6 +34,7 @@ CTX = 'bank.example'
 UNKNOWN_METHOD = -32601
 OWNER_PUBKEY = K.owner_pubkey(SEED, 0, CTX)
 OWNER_HASH_PUBKEY = K.owner_hash_key(SEED, 0, CTX).public
+ACCOUNT = K.key_set([(OWNER_PUBKEY, OWNER_HASH_PUBKEY)], 1).hex()
 
 
 def top_left_is_green(screen: bytes) -> bool:
@@ -85,7 +86,7 @@ class QrBase(unittest.TestCase):
         self.path = os.path.join(self.tmp.name, 'holder', 'holder-secrets.json')
         self.holder = HolderFile(self.path)
         self.ctl.call('debug_clean_reset')
-        self.ctl.debug_set_mnemonic(MNEMONIC)
+        self.load_seed()
         self.assertTrue(self.ctl.auth_user(holder=self.holder))  # sets the PIN
         self.ctl.call('logout')
         self.assertEqual(self.state(), 'LOCKED')
@@ -95,6 +96,9 @@ class QrBase(unittest.TestCase):
         self.in_loop = False
         self.addCleanup(self.leave)
         self.enter()
+
+    def load_seed(self):
+        self.ctl.debug_set_mnemonic(MNEMONIC)
 
     def state(self):
         return self.ctl.version_info()['JADE_STATE']
@@ -170,11 +174,11 @@ class QrTests(QrBase):
         rec = Recognizer(CTX)
         h = DeviceHolder(self.qdev, 0, self.qdev.get_everyday(0))
         body = h.signup(rec.info(), CTX)
-        self.assertEqual(rec.signup(body), {'ok': True})
-        acct = rec.accounts[OWNER_PUBKEY.hex()]
-        self.assertEqual(acct['hash_owner'], OWNER_HASH_PUBKEY.hex())
+        self.assertEqual(rec.signup(body), {'ok': True, 'account': ACCOUNT})
+        acct = rec.accounts[ACCOUNT]
+        self.assertEqual(acct['keys'][0]['hash'], OWNER_HASH_PUBKEY.hex())
         self.assertEqual(acct['everyday'], K.everyday_pubkey(SEED, 0, 0, CTX).hex())
-        self.assertEqual(len(bytes.fromhex(body['hash_sig'])), hs.SIG_LEN)
+        self.assertEqual(len(bytes.fromhex(body['sigs'][0]['hash_sig'])), hs.SIG_LEN)
         self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
 
     def test_signature_reply_carries_the_whole_hash_signature(self):
@@ -208,8 +212,9 @@ class QrTests(QrBase):
         new = K.everyday_pubkey(SEED, 0, 1, CTX)
         self.assertEqual(bytes.fromhex(body['everyday']), new)
         self.assertTrue(verify_owner_replace(OWNER_PUBKEY, OWNER_HASH_PUBKEY, CTX, 1, new,
-                                             bytes.fromhex(body['sig']), bytes.fromhex(body['hash_sig'])))
-        self.assertEqual(rec.accounts[OWNER_PUBKEY.hex()]['everyday'], new.hex())
+                                             bytes.fromhex(body['sigs'][0]['sig']),
+                                             bytes.fromhex(body['sigs'][0]['hash_sig'])))
+        self.assertEqual(rec.accounts[ACCOUNT]['everyday'], new.hex())
         self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
 
     def test_wrong_holder_secret_refused_and_costs_no_attempt(self):
@@ -424,6 +429,42 @@ class QrRefusals(QrBase):
         self.alive()
         self.rescan()  # clear any half-read message the bad input left in the scanner
         self.alive_over_qr()
+
+
+class QrKeySetTests(QrBase):
+    """A 2 of 3 device (the key set stored under the PIN, loaded again at each unlock), over QR: the list shape
+    of the exchange, the hash signatures asked for one signer after the other."""
+
+    WORDS = ['abandon ' * 11 + 'about',
+             'legal winner thank year wave sausage worth useful legal winner thank yellow',
+             'letter advice cage absurd amount doctor acoustic avoid letter advice cage above']
+    SEEDS = [K.bip39_seed(m) for m in WORDS]
+
+    def load_seed(self):
+        self.ctl.debug_set_mnemonic(self.WORDS[0], mnemonics=self.WORDS[1:], threshold=2, device_only=[3])
+
+    def pairs(self, context=CTX):
+        return [(K.owner_pubkey(s, 0, context), K.owner_hash_key(s, 0, context).public) for s in self.SEEDS]
+
+    def test_the_key_set_survives_the_pin(self):
+        """setUp set the PIN and logged out, which wiped the key set from memory: this unlock read it from storage."""
+        self.unlock()
+        self.assertEqual(self.qdev.key_set_info(), (3, 2, [3]))
+        self.assertEqual(self.qdev.get_owner_keys(CTX, 0, 1), self.pairs()[0])
+        self.assertEqual(self.qdev.get_owner_keys(CTX, 0, 3), self.pairs()[2])
+        self.assertEqual(self.qdev.get_everyday_branches(0), [K.everyday_branch(s, 0, 0) for s in self.SEEDS])
+
+    def test_account_over_qr_with_two_of_three(self):
+        self.unlock()
+        rec = Recognizer(CTX)
+        h = DeviceHolder(self.qdev, 0, self.qdev.get_everyday_branches(0))
+        self.assertTrue(rec.signup(h.signup(rec.info(), CTX))['ok'])
+        ks = K.key_set(self.pairs(), 2).hex()
+        self.assertEqual(rec.accounts[ks]['everyday'], K.everyday_pubkey_from_seeds(self.SEEDS, 0, 0, CTX).hex())
+        self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
+        self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+        self.assertTrue(rec.replace(h.replace(rec.info(), CTX, 1))['ok'])
+        self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
 
 
 if __name__ == '__main__':

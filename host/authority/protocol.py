@@ -7,7 +7,7 @@ hash chain of section 6 uses the same tagged hash as the rest of the tree.
 
 import re
 
-from .keys import INDEX_MAX
+from .keys import INDEX_MAX, SLOTS_MAX
 from .message import message_valid
 from .secp import tagged_hash
 
@@ -25,8 +25,9 @@ SIGNUP_GENERATION_MAX = 1023    # sign-up: a generation below 1024
 REPLACE_STEP = 16               # replace: greater than the stored generation, at most this much more
 COUNTER_STEP = 1024             # contact sequence and chain series: greater than stored, at most this much more
 DEVICE_SEQUENCE_MAX = 2**20     # the most the device signs for a sequence or a series
-STATEMENT_STARTS = ('sign up', 'sign in', 'contact', 'chain')
-REQUESTS = ('signup', 'signin', 'replace', 'contact', 'chain', 'signin-chain')
+STATEMENT_STARTS = ('sign up', 'sign in', 'contact', 'chain', 'swap')
+REQUESTS = ('signup', 'signin', 'replace', 'contact', 'chain', 'swap', 'signin-chain')
+SWAP_STEP = COUNTER_STEP        # swap: sequence greater than the stored swap sequence, at most this much more
 
 
 class ProtocolError(ValueError):
@@ -69,15 +70,21 @@ def _checked(statement: str) -> str:
     return statement
 
 
-def signup_statement(everyday_pk: bytes, hash_owner_pk: bytes, generation: int, challenge: bytes) -> str:
-    """The hash-based owner key is named in the statement so the curve
-    signature binds it: otherwise whoever relays a sign-up could keep the
-    curve signature and attach a hash key and signature of their own."""
+def default_threshold(count: int) -> int:
+    """The threshold a holder picks for n seeds when it is not told: one of one, then a majority
+    (2 of 2, 2 of 3, 3 of 5)."""
+    return count // 2 + 1 if count > 1 else 1
+
+
+def signup_statement(key_set: bytes, everyday_pk: bytes, generation: int, challenge: bytes) -> str:
+    """The key set names every slot's curve and hash-based owner key, so the curve signatures bind the
+    hash-based keys: otherwise whoever relays a sign-up could keep the curve signatures and attach hash
+    keys and signatures of their own."""
     int_field(generation, 0, SIGNUP_GENERATION_MAX, 'generation')
+    key_set = bytes_field(key_set, 32, 'key set')
     everyday_pk = bytes_field(everyday_pk, 32, 'everyday key')
-    hash_owner_pk = bytes_field(hash_owner_pk, 32, 'hash owner key')
     challenge = bytes_field(challenge, CHALLENGE_LEN, 'challenge')
-    return _checked(f'sign up everyday {everyday_pk.hex()} hash {hash_owner_pk.hex()} generation {generation} '
+    return _checked(f'sign up keys {key_set.hex()} everyday {everyday_pk.hex()} generation {generation} '
                     f'challenge {challenge.hex()}')
 
 
@@ -88,7 +95,7 @@ def signin_statement(challenge: bytes) -> str:
 
 def statement_start(message: str) -> bool:
     """True if the message begins with the first words of a statement defined here
-    ('sign up', 'sign in', 'contact', 'chain'): the device signs those only through the
+    ('sign up', 'sign in', 'contact', 'chain', 'swap'): the device signs those only through the
     requests that build them itself (mirrors main/authority_message.c)."""
     return isinstance(message, str) and any(
         message == w or message.startswith(w + ' ') for w in STATEMENT_STARTS)
@@ -108,6 +115,15 @@ def chain_statement(generation: int, series: int, anchor: bytes, length: int) ->
     int_field(length, 1, CHAIN_LENGTH_MAX, 'length')
     anchor = bytes_field(anchor, 32, 'anchor')
     return _checked(f'chain generation {generation} series {series} anchor {anchor.hex()} length {length}')
+
+
+def swap_statement(slot: int, curve: bytes, hash_pk: bytes, sequence: int) -> str:
+    """Slot `slot` (1 to 15) now holds this key pair; signed by any m current slots."""
+    int_field(slot, 1, SLOTS_MAX, 'slot')
+    curve = bytes_field(curve, 32, 'curve key')
+    hash_pk = bytes_field(hash_pk, 32, 'hash key')
+    int_field(sequence, 0, 2**63 - 1, 'sequence')
+    return _checked(f'swap slot {slot} curve {curve.hex()} hash {hash_pk.hex()} sequence {sequence}')
 
 
 # -- hash chain (section 6) ----------------------------------------------------

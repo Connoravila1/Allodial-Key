@@ -11,6 +11,10 @@ Plain BIP32 on secp256k1 from the BIP39 seed, under purpose P = 75698983:
   ci = be32(h[4i:4i+4]) & 0x7fffffff,  h = tagged_hash("authority/v0/context", context)
 
 Every key signs as an x-only BIP340 key, untweaked.
+
+With several seeds each derives this tree, an account holds one owner key pair per seed (a slot), any m of
+them sign an owner action, and the everyday key for a context is made from all the seeds' everyday keys
+(everyday_combine): every seed must be present to derive it.
 """
 
 import hashlib
@@ -25,6 +29,9 @@ HARDENED = 0x80000000
 INDEX_MAX = HARDENED - 1  # wallets and generations: 0 .. 2^31 - 1
 CONTEXT_TAG = 'authority/v0/context'
 REPLACE_TAG = 'authority/v0/replace'
+KEYSET_TAG = 'authority/v0/keyset'
+EVERYDAY_MULTI_TAG = 'authority/v0/everyday-multi'
+SLOTS_MAX = 15            # an account holds 1 to 15 key pairs, one per seed, of which any m sign
 OWNER, EVERYDAY, HASH = 0, 1, 2   # HASH: owner hash-based keys, m/P'/w'/2'/c0'/c1'/c2'/c3'
 
 
@@ -216,6 +223,48 @@ def everyday_seckey_from_branch(chain_code: bytes, privkey: bytes, context: str)
 def everyday_pubkey(seed: bytes, wallet: int, generation: int, context: str) -> bytes:
     c, k = everyday_branch(seed, wallet, generation)
     return xonly_pubkey(everyday_seckey_from_branch(c, k, context))
+
+
+# -- several seeds ---------------------------------------------------------------
+
+def key_set(pairs, threshold: int) -> bytes:
+    """TH("authority/v0/keyset", m || n || curve_1 || hash_1 || ... || curve_n || hash_n), m and n one byte
+    each, over the slots in order.  `pairs` is n (32-byte x-only owner key, 32-byte hash-based owner key),
+    1 <= n <= 15, and `threshold` m is 1 <= m <= n.  The account is named by the key set at sign-up, so it
+    commits to the threshold too."""
+    pairs = [(bytes(c), bytes(h)) for c, h in pairs]
+    if not 1 <= len(pairs) <= SLOTS_MAX:
+        raise ValueError(f'a key set holds 1 to {SLOTS_MAX} slots')
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or not 1 <= threshold <= len(pairs):
+        raise ValueError('the threshold is 1 to the number of slots')
+    if any(len(c) != 32 or len(h) != 32 for c, h in pairs):
+        raise ValueError('bad key in key set')
+    return tagged_hash(KEYSET_TAG, bytes([threshold, len(pairs)]) + b''.join(c + h for c, h in pairs))
+
+
+def everyday_combine(seckeys) -> bytes:
+    """The everyday private key from the seeds' everyday keys for one context: with one seed that key
+    itself, with more the integer TH("authority/v0/everyday-multi", k1 || ... || kn) modulo the curve order
+    (refused if zero)."""
+    seckeys = [bytes(k) for k in seckeys]
+    if not 1 <= len(seckeys) <= SLOTS_MAX or any(len(k) != 32 for k in seckeys):
+        raise ValueError(f'1 to {SLOTS_MAX} everyday keys')
+    if len(seckeys) == 1:
+        return seckeys[0]
+    k = int.from_bytes(tagged_hash(EVERYDAY_MULTI_TAG, b''.join(seckeys)), 'big') % N
+    if k == 0:
+        raise ValueError('combined everyday key is zero')
+    return k.to_bytes(32, 'big')
+
+
+def everyday_seckey_from_branches(branches, context: str) -> bytes:
+    """The everyday key for a context from one to 15 everyday branches [(chain code, private key)]."""
+    return everyday_combine([everyday_seckey_from_branch(c, k, context) for c, k in branches])
+
+
+def everyday_pubkey_from_seeds(seeds, wallet: int, generation: int, context: str) -> bytes:
+    return xonly_pubkey(everyday_seckey_from_branches([everyday_branch(s, wallet, generation) for s in seeds],
+                                                      context))
 
 
 # -- replacing an everyday key ---------------------------------------------------

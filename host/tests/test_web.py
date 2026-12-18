@@ -142,6 +142,15 @@ class WebCase(unittest.TestCase):
         self.assertEqual(r.status, 303)
         return self.b.get(self.site_url + '/account')
 
+    def signup_link(self):
+        """The sign-up link the site offers (after a sign-in that found no account)."""
+        pre = self.site_pre()
+        return self.site.authorize_url('signup', pre)
+
+    def site_pre(self):
+        self.b.get(self.site_url + '/')
+        return [c.value for c in self.b.jar if c.name == 'pre'][0]
+
     def account(self):
         return self.b.get(self.site_url + '/account')
 
@@ -163,6 +172,7 @@ class TestStory(WebCase):
         (owner,) = self.site.rec.accounts
         self.assertIn(owner[:8] + '...' + owner[-8:], acct.body)
         self.assertNotIn(owner, acct.body)
+        self.assertEqual(owner, self.app.make_holder()[0]._account_id(self.site.rec.context))
         cookie = [c for c in self.b.jar if c.name == 'sid'][0]
         self.assertEqual(cookie.name, 'sid')
         for c in self.b.jar:
@@ -213,7 +223,8 @@ class TestStory(WebCase):
 class TestNoDevice(WebCase):
     """Device mode opens the device only for owner actions."""
 
-    def use_unreachable_device(self, spec, watchonly=True):
+    def use_unreachable_device(self, spec, watchonly=True, known=None):
+        """`known`: the account at each recognizer, as the CLI keeps it in protocol-0.json after a sign-up."""
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home, True)
         seed = K.bip39_seed(MNEMONIC)
@@ -224,13 +235,17 @@ class TestNoDevice(WebCase):
             wcc, wpk = K.watchonly_key(seed, 0)
             with open(os.path.join(home, 'watchonly-0.json'), 'w') as f:
                 json.dump({'wallet': 0, 'chain_code': wcc.hex(), 'pubkey': wpk.hex()}, f)
+        if known is not None:
+            with open(os.path.join(home, 'protocol-0.json'), 'w') as f:
+                json.dump({'recognizers': known}, f)
         self.app.make_holder = device_app(spec, home).make_holder
 
     def test_signin_without_device_signup_asks_for_it(self):
         self.signup()                                   # with the software holder
+        known = self.app.make_holder()[0].known         # what the CLI keeps after a sign-up
         self.b.post(self.site_url + '/signout', {})
         for spec in ('tcp:127.0.0.1:1', 'serial:/nonexistent/ttyACM9'):
-            self.use_unreachable_device(spec)
+            self.use_unreachable_device(spec, known=known)
             r = self.submit(self.approve(self.approval(self.home_link())))
             self.assertEqual(r.status, 303)
             self.assertIn('Your account', self.account().body)
@@ -246,11 +261,12 @@ class TestNoDevice(WebCase):
 
     def test_signup_without_device_asks_for_it(self):
         self.use_unreachable_device('tcp:127.0.0.1:1')
-        r = self.approve(self.approval(self.home_link()))   # unknown account: the site offers signup
-        self.assertEqual(r.status, 200)                      # sign-in needs no device even for the owner key
-        r = self.submit(r)
-        self.assertIn('unknown account', r.body)
-        r = self.approve(self.approval(link(r.body)))
+        # the account is named by the hash-based key too, which only the device can derive: with no record of
+        # an account here, even sign-in needs the device
+        r = self.approve(self.approval(self.home_link()))
+        self.assertEqual(r.status, 503)
+        self.assertIn('Connect your signing device to do this', r.body)
+        r = self.approve(self.approval(self.signup_link()))
         self.assertEqual(r.status, 503)
         self.assertIn('Connect your signing device to do this', r.body)
         self.assertEqual(self.site.rec.accounts, {})
@@ -485,8 +501,44 @@ class TestSecurity(WebCase):
             self.assertNotIn(s.hex(), stored)
         for word in MNEMONIC.split()[:2]:
             self.assertNotIn(f'"{word} ', stored)
-        # sessions hold the public owner key, the everyday generation and nothing else
-        self.assertTrue(all(set(v) == {'owner', 'generation', 'expires'} for v in self.site.sessions.values()))
+        # sessions hold the public account id, the everyday generation and nothing else
+        self.assertTrue(all(set(v) == {'account', 'generation', 'expires'} for v in self.site.sessions.values()))
+
+
+class TestSeveralSeeds(WebCase):
+    """Sign-in, sign-up and a contact address in the browser flow, for a holder with several seeds."""
+
+    SEEDS = [K.bip39_seed(m) for m in (MNEMONIC, 'legal winner thank year wave sausage worth useful legal winner thank yellow',
+                                       'letter advice cage absurd amount doctor acoustic avoid letter advice cage above')]
+
+    def setUp(self):
+        super().setUp()
+        holder = SoftwareHolder(self.SEEDS)
+        self.app.make_holder = lambda: (holder, lambda: None)
+
+    def test_signup_signin_contact(self):
+        acct = self.signup()
+        self.assertIn('Your account', acct.body)
+        (account,) = self.site.rec.accounts
+        record = self.site.rec.accounts[account]
+        self.assertEqual((len(record['keys']), record['threshold']), (3, 2))
+        self.assertEqual(len(record['signup']['sigs']), 2)
+        self.assertEqual(account, self.app.make_holder()[0]._account_id(self.site.rec.context))
+        self.b.post(self.site_url + '/signout', {})
+        r = self.submit(self.approve(self.approval(self.home_link())))
+        self.assertEqual(r.status, 303)
+        self.assertIn('Your account', self.account().body)
+        r = self.b.post(self.site_url + '/contact', {'address': 'me@example.org'})
+        r = self.submit(self.approve(self.approval(r.headers['Location'])))
+        self.assertEqual(r.status, 303)
+        self.assertIn('Contact address: me@example.org', self.account().body)
+        self.assertEqual(self.site.rec.accounts[account]['sequence'], 1)
+
+    def test_one_seed_and_three_seeds_side_by_side(self):
+        self.signup()
+        other = SoftwareHolder(K.bip39_seed(MNEMONIC))          # a one-seed holder at the same site
+        self.assertTrue(self.site.rec.signup(other.signup(self.site.rec.info(), self.site.rec.context))['ok'])
+        self.assertEqual(sorted(len(a['keys']) for a in self.site.rec.accounts.values()), [1, 3])
 
 
 class TestSessions(WebCase):
@@ -510,7 +562,7 @@ class TestSessions(WebCase):
         rec, ctx = site.rec, site.rec.context
         h = SoftwareHolder(K.bip39_seed(MNEMONIC))
         self.assertTrue(rec.signup(h.signup(rec.info(), ctx))['ok'])
-        owner = h._owner_pubkey(ctx).hex()
+        owner = h._account_id(ctx)
         sid = site.new_session(owner)
         self.assertEqual(site.session(sid), owner)
         self.assertTrue(rec.replace(SoftwareHolder(K.bip39_seed(MNEMONIC)).replace(rec.info(), ctx, 1))['ok'])

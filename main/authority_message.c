@@ -45,7 +45,7 @@ bool auth_message_valid(const char* message, const size_t len)
 
 bool auth_message_is_statement(const char* message, const size_t len)
 {
-    static const char* const firsts[] = { "sign up", "sign in", "contact", "chain" };
+    static const char* const firsts[] = { "sign up", "sign in", "contact", "chain", "swap" };
     if (!message) {
         return false;
     }
@@ -81,18 +81,32 @@ static void put_hex(char* out, const uint8_t* in, const size_t n)
     out[2 * n] = '\0';
 }
 
-size_t auth_signup_statement(char* out, const size_t out_len, const uint8_t* everyday_pubkey,
-    const uint8_t* hash_pubkey, const uint32_t generation, const uint8_t challenge[AUTH_CHALLENGE_LEN])
+size_t auth_signup_statement(char* out, const size_t out_len, const uint8_t* key_set, const uint8_t* everyday_pubkey,
+    const uint32_t generation, const uint8_t challenge[AUTH_CHALLENGE_LEN])
 {
-    if (!out || !everyday_pubkey || !hash_pubkey || !challenge || generation > AUTH_GENERATION_MAX) {
+    if (!out || !key_set || !everyday_pubkey || !challenge || generation > AUTH_GENERATION_MAX) {
         return 0;
     }
-    char everyday[65], hash[65], chal[2 * AUTH_CHALLENGE_LEN + 1];
+    char keys[65], everyday[65], chal[2 * AUTH_CHALLENGE_LEN + 1];
+    put_hex(keys, key_set, 32);
     put_hex(everyday, everyday_pubkey, 32);
-    put_hex(hash, hash_pubkey, 32);
     put_hex(chal, challenge, AUTH_CHALLENGE_LEN);
-    const int n = snprintf(out, out_len, "sign up everyday %s hash %s generation %u challenge %s", everyday, hash,
+    const int n = snprintf(out, out_len, "sign up keys %s everyday %s generation %u challenge %s", keys, everyday,
         (unsigned)generation, chal);
+    return (n > 0 && (size_t)n < out_len && auth_message_valid(out, (size_t)n)) ? (size_t)n : 0;
+}
+
+size_t auth_swap_statement(char* out, const size_t out_len, const uint32_t slot, const uint8_t* curve_pubkey,
+    const uint8_t* hash_pubkey, const uint32_t sequence)
+{
+    if (!out || !curve_pubkey || !hash_pubkey || slot < 1 || slot > AUTH_SLOTS_MAX || sequence > AUTH_SEQUENCE_MAX) {
+        return 0;
+    }
+    char curve[65], hash[65];
+    put_hex(curve, curve_pubkey, 32);
+    put_hex(hash, hash_pubkey, 32);
+    const int n = snprintf(out, out_len, "swap slot %u curve %s hash %s sequence %u", (unsigned)slot, curve, hash,
+        (unsigned)sequence);
     return (n > 0 && (size_t)n < out_len && auth_message_valid(out, (size_t)n)) ? (size_t)n : 0;
 }
 

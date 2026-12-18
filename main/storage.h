@@ -38,6 +38,10 @@ bool storage_decrement_counter(void);
 bool storage_restore_counter(void);
 uint8_t storage_get_counter(void);
 bool storage_erase_encrypted_blob(void);
+// The seeds of slots 2 and up of a key set (see keychain.h), encrypted as the blob above
+bool storage_set_seeds_blob(const uint8_t* encrypted, size_t encrypted_len);
+bool storage_get_seeds_blob(uint8_t* encrypted, size_t encrypted_len, size_t* written);
+bool storage_erase_seeds_blob(void);
 
 bool storage_set_key_flags(uint8_t flags);
 uint8_t storage_get_key_flags(void);
