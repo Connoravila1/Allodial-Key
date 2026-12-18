@@ -34,6 +34,12 @@ class Clock:
         return self.t
 
 
+def with_sig(body, **fields):
+    """The body with the first signature's fields changed (a field set to None is dropped)."""
+    sig = {k: v for k, v in dict(body['sigs'][0], **fields).items() if v is not None}
+    return dict(body, sigs=[sig] + body['sigs'][1:])
+
+
 def flip(hexstr):
     """Corrupt one byte, keep the length."""
     return ('0' if hexstr[0] != '0' else '1') + hexstr[1:]
@@ -50,7 +56,7 @@ class Base(unittest.TestCase):
 
     def signup(self, h=None):
         r = self.rec.signup((h or self.h).signup(self.info(), CTX))
-        self.assertEqual(r, {'ok': True})
+        self.assertEqual(r, {'ok': True, 'account': (h or self.h)._account_id(CTX)})
 
     def refused(self, r, reason=None):
         self.assertFalse(r['ok'], r)
@@ -58,7 +64,7 @@ class Base(unittest.TestCase):
             self.assertIn(reason, r['error'])
 
     def acct(self, h=None):
-        return self.rec.accounts[(h or self.h)._owner_pubkey(CTX).hex()]
+        return self.rec.accounts[(h or self.h)._account_id(CTX)]
 
 
 class Basics(Base):
@@ -136,8 +142,9 @@ class Basics(Base):
     def test_tampered_signup(self):
         info = self.info()
         good = self.h.signup(info, CTX)
+        bad_keys = lambda f: [dict(good['keys'][0], **{f: flip(good['keys'][0][f])})]      # noqa: E731
         for field, bad in (('everyday', flip(good['everyday'])), ('generation', 1),
-                           ('owner', flip(good['owner'])), ('hash_owner', flip(good['hash_owner']))):
+                           ('keys', bad_keys('curve')), ('keys', bad_keys('hash'))):
             body = dict(good, **{field: bad})
             body['challenge'] = self.rec.info()['challenge']
             self.refused(self.rec.signup(body))
@@ -150,42 +157,52 @@ class Basics(Base):
         mine = self.h.signup(info, CTX)
         theirs = other.signup(info, CTX)
         for name, body in (
-                ('bad curve sig', dict(mine, sig=flip(mine['sig']))),
-                ('bad hash sig', dict(mine, hash_sig=flip(mine['hash_sig']))),
-                ('other curve sig', dict(mine, sig=theirs['sig'])),
-                ('other hash sig', dict(mine, hash_sig=theirs['hash_sig'])),
-                ('missing curve sig', {k: v for k, v in mine.items() if k != 'sig'}),
-                ('missing hash sig', {k: v for k, v in mine.items() if k != 'hash_sig'}),
-                ('empty hash sig', dict(mine, hash_sig='')),
-                ('zero curve sig', dict(mine, sig='00' * 64))):
+                ('bad curve sig', with_sig(mine, sig=flip(mine['sigs'][0]['sig']))),
+                ('bad hash sig', with_sig(mine, hash_sig=flip(mine['sigs'][0]['hash_sig']))),
+                ('other curve sig', with_sig(mine, sig=theirs['sigs'][0]['sig'])),
+                ('other hash sig', with_sig(mine, hash_sig=theirs['sigs'][0]['hash_sig'])),
+                ('missing curve sig', with_sig(mine, sig=None)),
+                ('missing hash sig', with_sig(mine, hash_sig=None)),
+                ('empty hash sig', with_sig(mine, hash_sig='')),
+                ('zero curve sig', with_sig(mine, sig='00' * 64)),
+                ('no sigs', dict(mine, sigs=[])),
+                ('no slot', with_sig(mine, slot=None))):
             with self.subTest(name):
                 self.refused(self.rec.signup(dict(body, challenge=mine['challenge'])))
                 self.rec.challenges[mine['challenge']] = self.clock()   # keep the challenge live between tries
         self.assertEqual(self.rec.accounts, {})
         self.assertTrue(self.rec.signup(mine)['ok'])
-        self.assertEqual(good['owner'], mine['owner'])
+        self.assertEqual(good['keys'], mine['keys'])
 
     def test_relayed_signup_cannot_swap_the_hash_key(self):
         """Someone relaying a sign-up keeps the curve signature and attaches
         their own hash key, with a valid hash signature over the same text."""
         mine = self.h.signup(self.info(), CTX)
         theirs = K.owner_hash_key(K.bip39_seed(K.new_mnemonic()), 0, CTX)
-        statement = P.signup_statement(bytes.fromhex(mine['everyday']), bytes.fromhex(mine['hash_owner']),
-                                       mine['generation'], bytes.fromhex(mine['challenge']))
+        statement = P.signup_statement(K.key_set([(bytes.fromhex(mine['keys'][0]['curve']), theirs.public)]),
+                                       bytes.fromhex(mine['everyday']), mine['generation'],
+                                       bytes.fromhex(mine['challenge']))
         forged = hashsig.sign(theirs, message_hash(CTX, statement), os.urandom(16))
-        self.refused(self.rec.signup(dict(mine, hash_owner=theirs.public.hex(), hash_sig=forged.hex())))
+        # their key set and their hash signature, with my curve signature (made over my key set's statement)
+        self.refused(self.rec.signup(dict(mine, keys=[dict(mine['keys'][0], hash=theirs.public.hex())],
+                                          sigs=[dict(mine['sigs'][0], hash_sig=forged.hex())])))
         self.assertEqual(self.rec.accounts, {})
 
     def test_malformed_never_raises(self):
         self.signup()
         for name in P.REQUESTS:
-            for body in (None, [], 'x', 7, {}, {'owner': 5}, {'owner': 'zz' * 32}, {'owner': None, 'value': {}}):
+            for body in (None, [], 'x', 7, {}, {'account': 5}, {'account': 'zz' * 32}, {'account': None, 'value': {}},
+                         {'keys': 5}, {'keys': [None]}, {'account': '00' * 32, 'sigs': 5}):
                 self.refused(self.rec.handle(name, body))
         self.refused(self.rec.handle('nope', {}))
         good = self.h.signin(self.info(), CTX)
         for field in good:
             for bad in (None, 3, [], {}, True, '', 'G' * 64):
                 self.refused(self.rec.signin(dict(good, **{field: bad})))
+        sbody = self.h.set_contact(self.info(), CTX, 'a@b.example', 1)
+        for bad in (None, 3, {}, True, '', [None], [3], [{}], [{'slot': 'x'}], [dict(sbody['sigs'][0], slot=True)],
+                    [dict(sbody['sigs'][0], sig=None)], [dict(sbody['sigs'][0], hash_sig=3)]):
+            self.refused(self.rec.contact(dict(sbody, sigs=bad)))
         body = self.h.set_contact(self.info(), CTX, 'a@b.example', 1)
         for bad in ('has space', '', 7, None, 'x' * 600, 'ü'):
             self.refused(self.rec.contact(dict(body, address=bad)))
@@ -220,8 +237,9 @@ class Replace(Base):
         h2 = SoftwareHolder(SEED)
         body = h2.replace(self.info(), CTX, 5)
         for bad in (dict(body, generation=6), dict(body, everyday=flip(body['everyday'])),
-                    dict(body, sig=flip(body['sig'])), dict(body, hash_sig=flip(body['hash_sig'])),
-                    {k: v for k, v in body.items() if k != 'hash_sig'}):
+                    with_sig(body, sig=flip(body['sigs'][0]['sig'])),
+                    with_sig(body, hash_sig=flip(body['sigs'][0]['hash_sig'])),
+                    with_sig(body, hash_sig=None), {k: v for k, v in body.items() if k != 'sigs'}):
             self.refused(self.rec.replace(bad))
         self.assertTrue(self.rec.replace(body)['ok'])
         self.assertEqual(self.acct()['generation'], 5)
@@ -249,7 +267,8 @@ class Contact(Base):
         self.signup()
         body = self.h.set_contact(self.info(), CTX, 'me@example.org', 1)
         for bad in (dict(body, address='thief@example.org'), dict(body, sequence=2),
-                    dict(body, sig=flip(body['sig'])), dict(body, hash_sig=flip(body['hash_sig']))):
+                    with_sig(body, sig=flip(body['sigs'][0]['sig'])),
+                    with_sig(body, hash_sig=flip(body['sigs'][0]['hash_sig']))):
             self.refused(self.rec.contact(bad))
         self.assertIsNone(self.acct()['contact'])
 
@@ -261,7 +280,7 @@ class Contact(Base):
         from authority.secp import schnorr_sign
         body = h.set_contact(self.info(), CTX, 'me@example.org', 1)
         everyday_sig = schnorr_sign(message_hash(CTX, P.contact_statement('thief@example.org', 2)), sk, os.urandom(32))
-        thief = dict(body, address='thief@example.org', sequence=2, sig=everyday_sig.hex())
+        thief = dict(with_sig(body, sig=everyday_sig.hex()), address='thief@example.org', sequence=2)
         self.refused(self.rec.contact(thief))
         self.assertIsNone(self.acct()['contact'])
 
@@ -280,15 +299,15 @@ class Chain(Base):
         self.refused(self.rec.signin_chain(used[1]), 'wrong value')
         # a value at the wrong position: skip ahead, or the anchor itself
         x0 = P.chain_seed(self.h._everyday_seckey(CTX), 1)
-        owner = used[0]['owner']
-        self.refused(self.rec.signin_chain({'owner': owner, 'value': P.chain_value(x0, 0).hex()}), 'wrong value')
-        self.refused(self.rec.signin_chain({'owner': owner, 'value': P.chain_value(x0, 5).hex()}), 'wrong value')
+        owner = used[0]['account']
+        self.refused(self.rec.signin_chain({'account': owner, 'value': P.chain_value(x0, 0).hex()}), 'wrong value')
+        self.refused(self.rec.signin_chain({'account': owner, 'value': P.chain_value(x0, 5).hex()}), 'wrong value')
         self.assertEqual(self.acct()['chain']['position'], 2)
         self.assertEqual(self.rec.signin_chain(self.h.signin_chain(self.info(), CTX)), {'ok': True, 'position': 1})
         self.assertEqual(self.rec.signin_chain(self.h.signin_chain(self.info(), CTX)), {'ok': True, 'position': 0})
         with self.assertRaises(HolderError):
             self.h.signin_chain(self.info(), CTX)
-        self.refused(self.rec.signin_chain({'owner': owner, 'value': P.chain_value(x0, 0).hex()}), 'used up')
+        self.refused(self.rec.signin_chain({'account': owner, 'value': P.chain_value(x0, 0).hex()}), 'used up')
 
     def test_chain_ended_by_replace_and_new_series(self):
         self.signup()
@@ -314,8 +333,8 @@ class Chain(Base):
         self.signup()
         body = self.h.register_chain(self.info(), CTX, 1, 3)
         for bad in (dict(body, anchor=flip(body['anchor'])), dict(body, length=4), dict(body, series=2),
-                    dict(body, generation=1), dict(body, sig=flip(body['sig'])),
-                    dict(body, hash_sig=flip(body['hash_sig'])), dict(body, length=0),
+                    dict(body, generation=1), with_sig(body, sig=flip(body['sigs'][0]['sig'])),
+                    with_sig(body, hash_sig=flip(body['sigs'][0]['hash_sig'])), dict(body, length=0),
                     dict(body, length=P.CHAIN_LENGTH_MAX + 1)):
             self.refused(self.rec.chain(bad))
         self.assertIsNone(self.acct()['chain'])
@@ -333,8 +352,8 @@ class Chain(Base):
     def test_statements(self):
         c = bytes(range(16))
         self.assertEqual(P.signin_statement(c), 'sign in challenge ' + c.hex())
-        self.assertEqual(P.signup_statement(b'\x02' * 32, b'\x04' * 32, 3, c),
-                         f'sign up everyday {"02" * 32} hash {"04" * 32} generation 3 challenge {c.hex()}')
+        self.assertEqual(P.signup_statement(b'\x01' * 32, b'\x02' * 32, 3, c),
+                         f'sign up keys {"01" * 32} everyday {"02" * 32} generation 3 challenge {c.hex()}')
         self.assertEqual(P.contact_statement('none', 9), 'contact none sequence 9')
         self.assertEqual(P.chain_statement(1, 2, b'\x03' * 32, 4),
                          f'chain generation 1 series 2 anchor {"03" * 32} length 4')
@@ -405,10 +424,11 @@ class Counters(Base):
             self.h.register_chain(self.info(), CTX, 1, P.CHAIN_LENGTH_MAX + 1)
 
     def test_statements_the_device_builds_are_not_free_text(self):
-        for m in ('sign up everyday x', 'sign in challenge x', 'contact none sequence 1', 'chain generation 1',
-                  'chain', 'contact', 'sign up', 'sign in'):
+        for m in ('sign up keys x', 'sign in challenge x', 'contact none sequence 1', 'chain generation 1',
+                  'swap slot 1 curve x', 'chain', 'contact', 'sign up', 'sign in', 'swap'):
             self.assertTrue(P.statement_start(m), m)
-        for m in ('signup', 'contacts list', 'chains', 'Sign up', ' sign up', 'please sign up', 'sign upon', 'hello'):
+        for m in ('signup', 'contacts list', 'chains', 'Sign up', ' sign up', 'please sign up', 'sign upon', 'hello',
+                  'swapped', 'swaps', 'Swap slot 1', 'x swap'):
             self.assertFalse(P.statement_start(m), m)
 
 
@@ -448,7 +468,7 @@ class Persistence(Base):
                 text = f.read()
             x0 = P.chain_seed(self.h._everyday_seckey(CTX), 1)
             secrets = [SEED, K.master_key(SEED)[0].to_bytes(32, 'big'), self.h._everyday_seckey(CTX),
-                       K.owner_seckey(SEED, 0, CTX), self.h._everyday_branch()[1], self.h._everyday_branch()[0],
+                       K.owner_seckey(SEED, 0, CTX), self.h._everyday_branches()[0][1], self.h._everyday_branches()[0][0],
                        x0, P.chain_value(x0, 1), P.chain_value(x0, 2),   # x_3 is the current value, already used
                        self.h._hash_key(CTX).sk_seed, self.h._hash_key(CTX).sk_prf]
             for s in secrets:
@@ -484,7 +504,8 @@ class Http(unittest.TestCase):
         info = c.info()
         self.assertEqual(info['context'], CTX)
         self.assertIsNone(info['cutoff'])
-        self.assertEqual(c.post('signup', h.signup(c.info(), CTX)), {'ok': True})
+        r = c.post('signup', h.signup(c.info(), CTX))
+        self.assertEqual(r, {'ok': True, 'account': h._account_id(CTX)})
         self.assertFalse(c.post('signup', h.signup(c.info(), CTX))['ok'])
         self.assertEqual(c.post('signin', h.signin(c.info(), CTX)), {'ok': True})
         self.assertEqual(c.post('contact', h.set_contact(c.info(), CTX, 'me@example.org', 1)), {'ok': True})
@@ -495,7 +516,7 @@ class Http(unittest.TestCase):
         r = c.post('signin', old.signin(c.info(), CTX))
         self.assertFalse(r['ok'])
         self.assertEqual(c.post('signin', h.signin(c.info(), CTX)), {'ok': True})
-        self.assertFalse(c.post('signin-chain', {'owner': h._owner_pubkey(CTX).hex(), 'value': '00' * 32})['ok'])
+        self.assertFalse(c.post('signin-chain', {'account': h._account_id(CTX), 'value': '00' * 32})['ok'])
         self.assertFalse(c.post('nope', {})['ok'])
 
     def test_bad_requests(self):
@@ -522,8 +543,9 @@ class DeviceStory(unittest.TestCase):
             rec = Recognizer(CTX)
             h = DeviceHolder(dev, 0, dev.get_everyday(0))
             self.assertTrue(rec.signup(h.signup(rec.info(), CTX))['ok'])
-            acct = rec.accounts[K.owner_pubkey(SEED, 0, CTX).hex()]
-            self.assertEqual(acct['hash_owner'], K.owner_hash_key(SEED, 0, CTX).public.hex())
+            acct = rec.accounts[h._account_id(CTX)]
+            self.assertEqual(acct['keys'], [{'curve': K.owner_pubkey(SEED, 0, CTX).hex(),
+                                             'hash': K.owner_hash_key(SEED, 0, CTX).public.hex()}])
             self.assertEqual(acct['everyday'], K.everyday_pubkey(SEED, 0, 0, CTX).hex())
             self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
             self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
@@ -531,7 +553,7 @@ class DeviceStory(unittest.TestCase):
             self.assertTrue(rec.signin_chain(h.signin_chain(rec.info(), CTX))['ok'])
             old = SoftwareHolder(SEED)
             self.assertTrue(rec.replace(h.replace(rec.info(), CTX, 1))['ok'])
-            self.assertEqual(rec.accounts[K.owner_pubkey(SEED, 0, CTX).hex()]['everyday'],
+            self.assertEqual(rec.accounts[h._account_id(CTX)]['everyday'],
                              K.everyday_pubkey(SEED, 0, 1, CTX).hex())
             self.assertFalse(rec.signin(old.signin(rec.info(), CTX))['ok'])
             self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])

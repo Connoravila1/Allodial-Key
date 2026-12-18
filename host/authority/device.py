@@ -19,7 +19,7 @@ from .secp import ae_host_commit, ae_host_verify, is_xonly_pubkey, parse_compres
 from . import hashsig, screen
 from . import protocol as P
 from .holder_store import HolderFileError
-from .keys import INDEX_MAX, replace_hash
+from .keys import INDEX_MAX, key_set, replace_hash
 from .message import MessageError, check, context_valid, message_hash
 
 
@@ -47,6 +47,17 @@ class OwnerSignature(NamedTuple):
 
 
 USER_CANCELLED = -32000
+ONE_SEED = (1,)
+
+
+def signing_slots(slots) -> tuple:
+    """The slots an owner action is signed by (docs/PROTOCOL.md section 2), one signature per slot.  The
+    firmware holds one seed, so slot 1 is all there is; the requests take the list so that a device that
+    holds three needs no change in the callers."""
+    slots = tuple(slots) if isinstance(slots, (tuple, list)) else None
+    if slots != ONE_SEED:
+        raise MessageError(f'this device holds one seed: it cannot sign with slots {slots}')
+    return slots
 
 
 class _Serial:
@@ -399,9 +410,10 @@ class Device:
         return self._owner_signature('authority_sign', params, lambda r: mh, expect_pubkey, expect_hash_pubkey)[1]
 
     def replace(self, context: str, generation: int, wallet: int = 0, expect_pubkey: bytes = None,
-                expect_hash_pubkey: bytes = None):
+                expect_hash_pubkey: bytes = None, slots=ONE_SEED):
         """Have the owner key replace the context's everyday key with the one
         from 'generation'.  Returns (new everyday key, OwnerSignature)."""
+        signing_slots(slots)
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
@@ -418,12 +430,14 @@ class Device:
         return reply['everyday_pubkey'], sig
 
     def signup(self, context: str, generation: int, challenge: bytes, wallet: int = 0, expect_pubkey: bytes = None,
-               expect_hash_pubkey: bytes = None) -> SignupResult:
+               expect_hash_pubkey: bytes = None, slots=ONE_SEED) -> SignupResult:
         """Create an account: the device derives its own everyday key for (generation, context) and its own
         hash-based owner key, composes the sign-up statement from them and the challenge, and signs it.  The
         statement is rebuilt here from the keys the device reports and must hash to what it signed, so the host
         cannot name a key.  The caller checks that the everyday key is the one it expects (the host holding the
-        branch for this generation derives it too)."""
+        branch for this generation derives it too).  One seed: the statement names the key set of its one key
+        pair."""
+        signing_slots(slots)
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
@@ -433,10 +447,11 @@ class Device:
         def statement(reply):
             epk = reply.get('everyday_pubkey') if isinstance(reply, dict) else None
             hpk = reply.get('hash_pubkey') if isinstance(reply, dict) else None
+            pk = reply.get('pubkey') if isinstance(reply, dict) else None
             if not (isinstance(epk, bytes) and is_xonly_pubkey(epk) and isinstance(hpk, bytes)
-                    and len(hpk) == hashsig.PK_LEN):
+                    and len(hpk) == hashsig.PK_LEN and isinstance(pk, bytes) and is_xonly_pubkey(pk)):
                 raise DeviceError(0, 'bad keys in reply')
-            return P.signup_statement(epk, hpk, generation, challenge)
+            return P.signup_statement(key_set([(pk, hpk)]), epk, generation, challenge)
 
         if screen.pages(screen.SIGNUP, wallet=wallet, generation=generation, context=context, challenge=challenge,
                         hash32=bytes(32)) is None:
@@ -448,10 +463,11 @@ class Device:
         return SignupResult(reply['pubkey'], reply['hash_pubkey'], reply['everyday_pubkey'], sig)
 
     def chain(self, context: str, generation: int, series: int, length: int, wallet: int = 0,
-              expect_pubkey: bytes = None, expect_hash_pubkey: bytes = None):
+              expect_pubkey: bytes = None, expect_hash_pubkey: bytes = None, slots=ONE_SEED):
         """Register a sign-in chain: the device derives the everyday key for (generation, context), the chain
         from it (docs/PROTOCOL.md section 6) and its anchor, and signs the statement naming them.  Returns
         (anchor, OwnerSignature); the caller compares the anchor with the one it computes from the same key."""
+        signing_slots(slots)
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(generation, int) and 0 <= generation <= P.GENERATION_MAX):
@@ -477,9 +493,10 @@ class Device:
         return reply['anchor'], sig
 
     def contact(self, context: str, address: str, sequence: int, wallet: int = 0, expect_pubkey: bytes = None,
-                expect_hash_pubkey: bytes = None):
+                expect_hash_pubkey: bytes = None, slots=ONE_SEED):
         """Set the contact address (P.NO_CONTACT removes it): shown on the device as an address and a number,
         and signed as `contact <address> sequence <n>`."""
+        signing_slots(slots)
         if not context_valid(context):
             raise MessageError('invalid context')
         if not (isinstance(sequence, int) and 0 <= sequence <= P.DEVICE_SEQUENCE_MAX):

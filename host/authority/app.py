@@ -1,6 +1,6 @@
 """The holder's local app: the browser's way to your keys, with no extension.
 
-  python3 -m authority.app --software-seed "MNEMONIC" [--port 47110]      tests only
+  python3 -m authority.app --software-seed "MNEMONIC" [--software-seed ... x3] [--port 47110]      tests only
   python3 -m authority.app --device serial:/dev/ttyACM0 [--home DIR] [--store keyring|files] [--wallet N] [--port 47110]
 
 A site sends the browser to http://127.0.0.1:47110/authorize?context=..&challenge=..&action=signin|signup|contact
@@ -37,8 +37,11 @@ approve, and cannot change what is approved); an Origin header, when present,
 must be this app's own; Sec-Fetch-Site, when present, must be same-origin.
 
 State.  Approving sign-up, sign-in or a contact address changes nothing the
-holder keeps (no chain step, no new generation), so nothing is saved.  The
-software holder starts at generation 0, in memory.  With --device the
+holder keeps (no chain step, no new generation) except, at sign-up, the
+record of the account at that site (public keys: the account is named by the
+hash-based key too, which only the device can derive), kept with --device in
+the CLI's protocol-N.json in --home.  The software holder starts at
+generation 0, in memory.  With --device the
 generation comes from the everyday key the CLI kept (the OS keyring, or with --store files
 everyday-N.json in --home), and the device is
 opened for each approval and closed after.
@@ -294,9 +297,10 @@ def make_app_server(app: HolderApp, port: int = PORT) -> ThreadingHTTPServer:
     return srv
 
 
-def software_app(mnemonic: str, wallet: int = 0) -> HolderApp:
-    seed = K.bip39_seed(mnemonic)
-    holder = SoftwareHolder(seed, wallet, 0)
+def software_app(mnemonic, wallet: int = 0) -> HolderApp:
+    """`mnemonic`: one mnemonic, or a list of three (three seeds, any two sign)."""
+    mnemonics = [mnemonic] if isinstance(mnemonic, str) else list(mnemonic)
+    holder = SoftwareHolder([K.bip39_seed(m) for m in mnemonics], wallet, 0)
     return HolderApp(lambda: (holder, lambda: None))
 
 
@@ -308,18 +312,28 @@ def device_app(spec: str, home: str, wallet: int = 0, store=None) -> HolderApp:
     h = Home(home)
     store = store or FileStore(home)
 
+    name = f'protocol-{wallet}.json'    # the state file of the CLI: the account at each recognizer is kept there
+
     def make():
         g, cc, k = everyday(store, wallet)
         wo = h.watchonly(wallet) if os.path.exists(h._file(f'watchonly-{wallet}.json')) else None
         holder = DeviceHolder(lambda: connect(spec), g, (cc, k), wallet, wo)
-        return holder, holder.close
+        holder.known = h.load_optional(name).get('recognizers', {})
+
+        def close():
+            holder.close()
+            state = h.load_optional(name)
+            if state.get('recognizers', {}) != holder.known:
+                h.save(name, dict(state, recognizers=holder.known))
+        return holder, close
     return HolderApp(make)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='authority.app', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--software-seed', metavar='MNEMONIC', help='sign in software from this mnemonic (tests only)')
+    p.add_argument('--software-seed', metavar='MNEMONIC', action='append',
+                   help='sign in software from this mnemonic (tests only); three times for three seeds')
     p.add_argument('--device', help='serial:/dev/ttyACM0, tcp:host:port or ble:ADDR (see authority.cli)')
     p.add_argument('--home', default=os.environ.get('AUTHORITY_HOME', 'authority-home'))
     p.add_argument('--store', choices=('keyring', 'files'), default=os.environ.get('AUTHORITY_STORE', 'keyring'),
@@ -331,8 +345,10 @@ def main(argv=None):
     if bool(a.software_seed) == bool(a.device):
         raise SystemExit('give exactly one of --software-seed and --device')
     if a.software_seed:
-        if not K.mnemonic_valid(a.software_seed):
-            raise SystemExit('the mnemonic is not valid (words or checksum)')
+        if len(a.software_seed) not in K.SLOT_COUNTS:
+            raise SystemExit('give --software-seed once, or three times')
+        if not all(K.mnemonic_valid(m) for m in a.software_seed):
+            raise SystemExit('a mnemonic is not valid (words or checksum)')
         app = software_app(a.software_seed, a.wallet)
     else:
         from .secret_store import SecretStoreError, make_store
