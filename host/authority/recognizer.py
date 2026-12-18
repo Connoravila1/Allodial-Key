@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import protocol as P
-from .keys import INDEX_MAX, SLOT_COUNTS, key_set, replace_hash
+from .keys import INDEX_MAX, SLOTS_MAX, key_set, replace_hash
 from .message import context_valid, message_hash, verify, verify_owner
 from .secp import is_xonly_pubkey
 from . import hashsig
@@ -19,7 +19,7 @@ from . import hashsig
 CHALLENGES_MAX = 10000
 SEQUENCE_MAX = 2**63 - 1
 BODY_FIELDS = {
-    'signup': ('keys', 'everyday', 'generation', 'challenge', 'sigs'),
+    'signup': ('keys', 'threshold', 'everyday', 'generation', 'challenge', 'sigs'),
     'signin': ('account', 'challenge', 'sig'),
     'replace': ('account', 'generation', 'everyday', 'sigs'),
     'contact': ('account', 'address', 'sequence', 'sigs'),
@@ -107,13 +107,12 @@ class Recognizer:
         """(curve key, hash-based key) as bytes, from hex."""
         return P.hex_field(curve, 32, 'curve key'), P.hex_field(hash_pk, hashsig.PK_LEN, 'hash key')
 
-    def _owner_sigs(self, acct, body, h: bytes, forbidden: int = None):
-        """Check the owner signatures in body['sigs'] over the hash h: from as many different slots as the
-        account requires (one of one, two of three), each with both its signatures, by the key pair the
-        slot holds now.  `forbidden` is a slot that may not sign (the one a swap replaces)."""
+    def _owner_sigs(self, acct, body, h: bytes):
+        """Check the owner signatures in body['sigs'] over the hash h: from exactly m different slots, the
+        account's threshold, each with both its signatures, by the key pair the slot holds now."""
         keys = acct['keys']
         sigs = body.get('sigs')
-        need = P.threshold(len(keys))
+        need = acct['threshold']
         if not isinstance(sigs, list) or len(sigs) != need:
             raise Refuse(f'needs signatures from {need} slot' + ('s' if need > 1 else ''))
         seen, parsed = set(), []
@@ -128,8 +127,6 @@ class Recognizer:
             if slot in seen:
                 raise Refuse('duplicate slot')
             seen.add(slot)
-            if slot == forbidden:
-                raise Refuse('the slot being replaced cannot sign its own swap')
             parsed.append((slot, P.hex_field(item.get('sig'), 64, 'signature'),
                            P.hex_field(item.get('hash_sig'), hashsig.SIG_LEN, 'hash signature')))
         for slot, sig, hsig in parsed:
@@ -138,8 +135,8 @@ class Recognizer:
                 raise Refuse('bad owner signature')
         return parsed
 
-    def _owner_message(self, acct, body, statement: str, forbidden: int = None):
-        return self._owner_sigs(acct, body, message_hash(self.context, statement), forbidden)
+    def _owner_message(self, acct, body, statement: str):
+        return self._owner_sigs(acct, body, message_hash(self.context, statement))
 
     def _run(self, name: str, fn, body):
         try:
@@ -165,13 +162,14 @@ class Recognizer:
 
     def _signup(self, body):
         raw = body.get('keys')
-        if not isinstance(raw, list) or len(raw) not in SLOT_COUNTS or not all(isinstance(k, dict) for k in raw):
-            raise Refuse('one or three key pairs')
+        if not isinstance(raw, list) or not 1 <= len(raw) <= SLOTS_MAX or not all(isinstance(k, dict) for k in raw):
+            raise Refuse(f'1 to {SLOTS_MAX} key pairs')
         pairs = [self._key_pair(k.get('curve'), k.get('hash')) for k in raw]
+        threshold = P.int_field(body.get('threshold'), 1, len(pairs), 'threshold')
         everyday = P.hex_field(body.get('everyday'), 32, 'everyday key')
         generation = P.int_field(body.get('generation'), 0, P.SIGNUP_GENERATION_MAX, 'generation')
         challenge = self._consume(body)
-        account = key_set(pairs)
+        account = key_set(pairs, threshold)
         if account.hex() in self.accounts:
             raise Refuse('account exists')
         if not (all(is_xonly_pubkey(c) for c, _ in pairs) and is_xonly_pubkey(everyday)):
@@ -179,10 +177,10 @@ class Recognizer:
         if len({c for c, _ in pairs}) != len(pairs) or len({h for _, h in pairs}) != len(pairs):
             raise Refuse('the slots must hold different keys')
         statement = P.signup_statement(account, everyday, generation, challenge)
-        acct = {'keys': [{'curve': c.hex(), 'hash': h.hex()} for c, h in pairs]}
+        acct = {'keys': [{'curve': c.hex(), 'hash': h.hex()} for c, h in pairs], 'threshold': threshold}
         sigs = self._owner_message(acct, body, statement)
         self.accounts[account.hex()] = {
-            'keys': acct['keys'], 'swap_sequence': 0, 'everyday': everyday.hex(), 'generation': generation,
+            'keys': acct['keys'], 'threshold': threshold, 'swap_sequence': 0, 'everyday': everyday.hex(), 'generation': generation,
             'contact': None, 'sequence': 0, 'chain': None,
             'signup': {'statement': statement, 'sigs': [{'slot': n, 'sig': g.hex(), 'hash_sig': hs.hex()}
                                                          for n, g, hs in sigs]}}
@@ -263,9 +261,7 @@ class Recognizer:
 
     def _swap(self, body):
         account, acct = self._account(body)
-        if len(acct['keys']) != max(SLOT_COUNTS):
-            raise Refuse('only an account with three seeds can swap one')
-        slot = P.int_field(body.get('slot'), 1, max(SLOT_COUNTS), 'slot')
+        slot = P.int_field(body.get('slot'), 1, len(acct['keys']), 'slot')
         curve, hash_pk = self._key_pair(body.get('curve'), body.get('hash'))
         sequence = P.int_field(body.get('sequence'), 0, SEQUENCE_MAX, 'sequence')
         if sequence <= acct['swap_sequence']:
@@ -278,7 +274,7 @@ class Recognizer:
         if any(k['curve'] == curve.hex() or k['hash'] == hash_pk.hex() for k in others):
             raise Refuse('another slot already holds that key')
         statement = P.swap_statement(slot, curve, hash_pk, sequence)
-        self._owner_message(acct, body, statement, forbidden=slot)     # the other two slots sign
+        self._owner_message(acct, body, statement)     # any m current slots, the replaced one too
         acct['keys'][slot - 1] = {'curve': curve.hex(), 'hash': hash_pk.hex()}
         acct['swap_sequence'] = sequence
         self._save()

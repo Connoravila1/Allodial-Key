@@ -1,6 +1,6 @@
 """The holder's local app: the browser's way to your keys, with no extension.
 
-  python3 -m authority.app --software-seed "MNEMONIC" [--software-seed ... x3] [--port 47110]      tests only
+  python3 -m authority.app --software-seed "MNEMONIC" [--software-seed ... per seed] [--port 47110]      tests only
   python3 -m authority.app --device serial:/dev/ttyACM0 [--home DIR] [--store keyring|files] [--wallet N] [--port 47110]
 
 A site sends the browser to http://127.0.0.1:47110/authorize?context=..&challenge=..&action=signin|signup|contact
@@ -297,10 +297,10 @@ def make_app_server(app: HolderApp, port: int = PORT) -> ThreadingHTTPServer:
     return srv
 
 
-def software_app(mnemonic, wallet: int = 0) -> HolderApp:
-    """`mnemonic`: one mnemonic, or a list of three (three seeds, any two sign)."""
+def software_app(mnemonic, wallet: int = 0, threshold: int = None) -> HolderApp:
+    """`mnemonic`: one mnemonic, or a list (n seeds, m of which sign)."""
     mnemonics = [mnemonic] if isinstance(mnemonic, str) else list(mnemonic)
-    holder = SoftwareHolder([K.bip39_seed(m) for m in mnemonics], wallet, 0)
+    holder = SoftwareHolder([K.bip39_seed(m) for m in mnemonics], wallet, 0, threshold)
     return HolderApp(lambda: (holder, lambda: None))
 
 
@@ -333,7 +333,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog='authority.app', description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--software-seed', metavar='MNEMONIC', action='append',
-                   help='sign in software from this mnemonic (tests only); three times for three seeds')
+                   help='sign in software from this mnemonic (tests only); once per seed, up to 15')
+    p.add_argument('--threshold', type=int, help='with several seeds, how many sign an owner action (default: a majority)')
     p.add_argument('--device', help='serial:/dev/ttyACM0, tcp:host:port or ble:ADDR (see authority.cli)')
     p.add_argument('--home', default=os.environ.get('AUTHORITY_HOME', 'authority-home'))
     p.add_argument('--store', choices=('keyring', 'files'), default=os.environ.get('AUTHORITY_STORE', 'keyring'),
@@ -345,11 +346,11 @@ def main(argv=None):
     if bool(a.software_seed) == bool(a.device):
         raise SystemExit('give exactly one of --software-seed and --device')
     if a.software_seed:
-        if len(a.software_seed) not in K.SLOT_COUNTS:
-            raise SystemExit('give --software-seed once, or three times')
+        if not 1 <= len(a.software_seed) <= K.SLOTS_MAX:
+            raise SystemExit(f'give --software-seed 1 to {K.SLOTS_MAX} times')
         if not all(K.mnemonic_valid(m) for m in a.software_seed):
             raise SystemExit('a mnemonic is not valid (words or checksum)')
-        app = software_app(a.software_seed, a.wallet)
+        app = software_app(a.software_seed, a.wallet, a.threshold)
     else:
         from .secret_store import SecretStoreError, make_store
         try:

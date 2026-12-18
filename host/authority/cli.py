@@ -47,14 +47,16 @@ software (tests only).  Chain position and (software) generation are kept in --h
   contact CONTEXT ADDRESS SEQUENCE      set the contact address ("none" removes it)
   chain CONTEXT SERIES LENGTH           register a hash chain
   signin-chain CONTEXT                  sign in with the next chain value
-  swap CONTEXT SLOT                     three seeds: the seed now in SLOT (1 to 3) replaces the one the server knows,
-                                        signed by the other two; then the everyday key is replaced, since it comes from
-                                        all three seeds.  Give --software-seed three times, the new seed in its slot
+  swap CONTEXT SLOT                     several seeds (or one): the seed now in SLOT replaces the one the server knows,
+                                        signed by any m current slots (the replaced seed's too, given as --old-seed
+                                        SLOT=MNEMONIC); then the everyday key is replaced, since it comes from all the
+                                        seeds.  Give --software-seed once per seed, the new seed in its slot
   swap-all SLOT                         the same at every recognizer in the list, one by one (no --url)
   recognizers                           the list: where this holder signed up (kept in --home with the state)
 
-Three seeds (tests only, until the device holds them): --software-seed MNEMONIC three times, in slot order.
-Every owner action is then signed by two of them.  --name keeps the state file after a seed is replaced.
+Several seeds (tests only, until the device holds them): --software-seed MNEMONIC once per seed, in slot
+order, 1 to 15, and --threshold m (default a majority).  Every owner action is then signed by m of them, and
+the everyday key needs every seed.  --name keeps the state file after a seed is replaced.
 
   new-test-seed                         print a fresh 12-word mnemonic (TEST ONLY)
 
@@ -154,7 +156,7 @@ def everyday(store, wallet: int):
         raise SystemExit(f'no everyday branch of wallet {wallet} in {store.describe()}: fetch it from the device first')
     branches = record_branches(d)
     if len(branches) != 1:
-        raise SystemExit(f'the everyday record of wallet {wallet} holds three branches; the device here holds one seed')
+        raise SystemExit(f'the everyday record of wallet {wallet} holds several branches; the device here holds one seed')
     return d['generation'], branches[0][0], branches[0][1]
 
 
@@ -167,7 +169,7 @@ LOCAL_COMMANDS = ('swap-all', 'recognizers')      # no --url: they use the list 
 
 
 def swap_at(holder, client, context: str, slot: int, target: int) -> bool:
-    """Swap the seed in `slot` at one recognizer, then replace the everyday key there (it comes from all three
+    """Swap the seed in `slot` at one recognizer, then replace the everyday key there (it comes from all the
     seeds, so a new seed makes a new one).  True if both were accepted.  The holder is left as it was if the
     replacement is refused, so that only the swap is kept."""
     body = holder.swap(client.info(), context, slot)
@@ -191,8 +193,8 @@ def run_protocol(a, home: Home, store) -> int:
     holder = None
     try:
         if a.software_seed:
-            if len(a.software_seed) not in K.SLOT_COUNTS:
-                raise SystemExit('give --software-seed once, or three times')
+            if not 1 <= len(a.software_seed) <= K.SLOTS_MAX:
+                raise SystemExit(f'give --software-seed 1 to {K.SLOTS_MAX} times')
             if not all(K.mnemonic_valid(m) for m in a.software_seed):
                 raise SystemExit('a mnemonic is not valid (words or checksum)')
             seeds = [K.bip39_seed(m) for m in a.software_seed]
@@ -200,7 +202,12 @@ def run_protocol(a, home: Home, store) -> int:
             name = f'protocol-software-{w}-{label}.json'
             state = home.load_optional(name)
             if a.cmd != 'recognizers':
-                holder = SoftwareHolder(seeds, w, state.get('generation', 0))
+                holder = SoftwareHolder(seeds, w, state.get('generation', 0), a.threshold)
+                for item in a.old_seed or []:
+                    slot, _, m = item.partition('=')
+                    if not slot.isdigit() or not K.mnemonic_valid(m):
+                        raise SystemExit('--old-seed is SLOT=MNEMONIC')
+                    holder.retired[int(slot)] = K.bip39_seed(m)
         else:
             name = f'protocol-{w}.json'
             state = home.load_optional(name)
@@ -287,8 +294,11 @@ def main(argv=None):
     p.add_argument('--wallet', type=int, default=0)
     p.add_argument('--url', help='recognizer server for the protocol commands, e.g. http://127.0.0.1:8080')
     p.add_argument('--software-seed', metavar='MNEMONIC', action='append',
-                   help='protocol commands in software, from this mnemonic (tests only); three times for three seeds, '
+                   help='protocol commands in software, from this mnemonic (tests only); once per seed, '
                         'in slot order')
+    p.add_argument('--threshold', type=int, help='with several seeds, how many sign (default: a majority)')
+    p.add_argument('--old-seed', metavar='SLOT=MNEMONIC', action='append',
+                   help='swap: the seed being replaced in SLOT, if still held, which may sign the swap')
     p.add_argument('--name', help='with --software-seed, the label of the state file in --home (default: a hash of '
                                   'the seeds; give it after a seed is replaced, since the hash then changes)')
     sub = p.add_subparsers(dest='cmd', required=True)

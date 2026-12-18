@@ -715,11 +715,11 @@ def put_everyday(store, wallet: int, record: dict):
 
 def everyday_record(wallet: int, generation: int, branches) -> dict:
     """The everyday-branch record for a wallet: one branch is the record as it always was (chain_code and
-    privkey at the top); three seeds keep three branches, in slot order, under 'branches'.  Either way it is
+    privkey at the top); several seeds keep one branch each, in slot order, under 'branches'.  Either way it is
     one secret in the store, (everyday, wallet)."""
     branches = [(bytes(c), bytes(k)) for c, k in branches]
-    if len(branches) not in (1, 3) or any(len(c) != 32 or len(k) != 32 for c, k in branches):
-        raise SecretStoreError('an everyday record holds one or three branches')
+    if not 1 <= len(branches) <= 15 or any(len(c) != 32 or len(k) != 32 for c, k in branches):
+        raise SecretStoreError('an everyday record holds 1 to 15 branches')
     if len(branches) == 1:
         return {'wallet': wallet, 'generation': generation, 'chain_code': branches[0][0].hex(),
                 'privkey': branches[0][1].hex()}
@@ -728,11 +728,11 @@ def everyday_record(wallet: int, generation: int, branches) -> dict:
 
 
 def record_branches(record: dict) -> list:
-    """[(chain code, private key)], one or three, of an everyday record."""
+    """[(chain code, private key)], one per seed, of an everyday record."""
     try:
         if 'branches' in record:
-            if len(record['branches']) != 3:
-                raise ValueError('three branches')
+            if not 2 <= len(record['branches']) <= 15:
+                raise ValueError('2 to 15 branches')
             return [(bytes.fromhex(b['chain_code']), bytes.fromhex(b['privkey'])) for b in record['branches']]
         return [(bytes.fromhex(record['chain_code']), bytes.fromhex(record['privkey']))]
     except (KeyError, TypeError, ValueError):

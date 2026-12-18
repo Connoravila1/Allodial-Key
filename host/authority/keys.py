@@ -12,8 +12,9 @@ Plain BIP32 on secp256k1 from the BIP39 seed, under purpose P = 75698983:
 
 Every key signs as an x-only BIP340 key, untweaked.
 
-With three seeds each derives this tree, an account holds one owner key pair per seed (a slot), and
-the everyday key for a context is made from the three seeds' everyday keys (everyday_combine).
+With several seeds each derives this tree, an account holds one owner key pair per seed (a slot), any m of
+them sign an owner action, and the everyday key for a context is made from all the seeds' everyday keys
+(everyday_combine): every seed must be present to derive it.
 """
 
 import hashlib
@@ -29,8 +30,8 @@ INDEX_MAX = HARDENED - 1  # wallets and generations: 0 .. 2^31 - 1
 CONTEXT_TAG = 'authority/v0/context'
 REPLACE_TAG = 'authority/v0/replace'
 KEYSET_TAG = 'authority/v0/keyset'
-EVERYDAY3_TAG = 'authority/v0/everyday3'
-SLOT_COUNTS = (1, 3)      # a holder has one seed, or three of which any two sign
+EVERYDAY_MULTI_TAG = 'authority/v0/everyday-multi'
+SLOTS_MAX = 15            # an account holds 1 to 15 key pairs, one per seed, of which any m sign
 OWNER, EVERYDAY, HASH = 0, 1, 2   # HASH: owner hash-based keys, m/P'/w'/2'/c0'/c1'/c2'/c3'
 
 
@@ -224,37 +225,40 @@ def everyday_pubkey(seed: bytes, wallet: int, generation: int, context: str) -> 
     return xonly_pubkey(everyday_seckey_from_branch(c, k, context))
 
 
-# -- three seeds ---------------------------------------------------------------
+# -- several seeds ---------------------------------------------------------------
 
-def key_set(pairs) -> bytes:
-    """TH("authority/v0/keyset", count || curve_1 || hash_1 || ...) over the slots in order, count one
-    byte.  `pairs` is one or three (32-byte x-only owner key, 32-byte hash-based owner key).  The
-    account is named by the key set at sign-up."""
+def key_set(pairs, threshold: int) -> bytes:
+    """TH("authority/v0/keyset", m || n || curve_1 || hash_1 || ... || curve_n || hash_n), m and n one byte
+    each, over the slots in order.  `pairs` is n (32-byte x-only owner key, 32-byte hash-based owner key),
+    1 <= n <= 15, and `threshold` m is 1 <= m <= n.  The account is named by the key set at sign-up, so it
+    commits to the threshold too."""
     pairs = [(bytes(c), bytes(h)) for c, h in pairs]
-    if len(pairs) not in SLOT_COUNTS:
-        raise ValueError('a key set holds one or three slots')
+    if not 1 <= len(pairs) <= SLOTS_MAX:
+        raise ValueError(f'a key set holds 1 to {SLOTS_MAX} slots')
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or not 1 <= threshold <= len(pairs):
+        raise ValueError('the threshold is 1 to the number of slots')
     if any(len(c) != 32 or len(h) != 32 for c, h in pairs):
         raise ValueError('bad key in key set')
-    return tagged_hash(KEYSET_TAG, bytes([len(pairs)]) + b''.join(c + h for c, h in pairs))
+    return tagged_hash(KEYSET_TAG, bytes([threshold, len(pairs)]) + b''.join(c + h for c, h in pairs))
 
 
 def everyday_combine(seckeys) -> bytes:
     """The everyday private key from the seeds' everyday keys for one context: with one seed that key
-    itself, with three the integer TH("authority/v0/everyday3", k1 || k2 || k3) modulo the curve order
+    itself, with more the integer TH("authority/v0/everyday-multi", k1 || ... || kn) modulo the curve order
     (refused if zero)."""
     seckeys = [bytes(k) for k in seckeys]
-    if len(seckeys) not in SLOT_COUNTS or any(len(k) != 32 for k in seckeys):
-        raise ValueError('one or three everyday keys')
+    if not 1 <= len(seckeys) <= SLOTS_MAX or any(len(k) != 32 for k in seckeys):
+        raise ValueError(f'1 to {SLOTS_MAX} everyday keys')
     if len(seckeys) == 1:
         return seckeys[0]
-    k = int.from_bytes(tagged_hash(EVERYDAY3_TAG, b''.join(seckeys)), 'big') % N
+    k = int.from_bytes(tagged_hash(EVERYDAY_MULTI_TAG, b''.join(seckeys)), 'big') % N
     if k == 0:
         raise ValueError('combined everyday key is zero')
     return k.to_bytes(32, 'big')
 
 
 def everyday_seckey_from_branches(branches, context: str) -> bytes:
-    """The everyday key for a context from one or three everyday branches [(chain code, private key)]."""
+    """The everyday key for a context from one to 15 everyday branches [(chain code, private key)]."""
     return everyday_combine([everyday_seckey_from_branch(c, k, context) for c, k in branches])
 
 

@@ -7,7 +7,7 @@ hash chain of section 6 uses the same tagged hash as the rest of the tree.
 
 import re
 
-from .keys import INDEX_MAX, SLOT_COUNTS
+from .keys import INDEX_MAX, SLOTS_MAX
 from .message import message_valid
 from .secp import tagged_hash
 
@@ -70,11 +70,10 @@ def _checked(statement: str) -> str:
     return statement
 
 
-def threshold(count: int) -> int:
-    """Signing slots an owner action needs: 1 of 1, or 2 of 3."""
-    if count not in SLOT_COUNTS:
-        raise ProtocolError('an account has one or three slots')
-    return 1 if count == 1 else 2
+def default_threshold(count: int) -> int:
+    """The threshold a holder picks for n seeds when it is not told: one of one, then a majority
+    (2 of 2, 2 of 3, 3 of 5)."""
+    return count // 2 + 1 if count > 1 else 1
 
 
 def signup_statement(key_set: bytes, everyday_pk: bytes, generation: int, challenge: bytes) -> str:
@@ -119,8 +118,8 @@ def chain_statement(generation: int, series: int, anchor: bytes, length: int) ->
 
 
 def swap_statement(slot: int, curve: bytes, hash_pk: bytes, sequence: int) -> str:
-    """Slot `slot` (1 to 3) now holds this key pair; signed by the other two slots."""
-    int_field(slot, 1, max(SLOT_COUNTS), 'slot')
+    """Slot `slot` (1 to 15) now holds this key pair; signed by any m current slots."""
+    int_field(slot, 1, SLOTS_MAX, 'slot')
     curve = bytes_field(curve, 32, 'curve key')
     hash_pk = bytes_field(hash_pk, 32, 'hash key')
     int_field(sequence, 0, 2**63 - 1, 'sequence')

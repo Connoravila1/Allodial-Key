@@ -53,7 +53,7 @@ ONE_SEED = (1,)
 def signing_slots(slots) -> tuple:
     """The slots an owner action is signed by (docs/PROTOCOL.md section 2), one signature per slot.  The
     firmware holds one seed, so slot 1 is all there is; the requests take the list so that a device that
-    holds three needs no change in the callers."""
+    holds several needs no change in the callers."""
     slots = tuple(slots) if isinstance(slots, (tuple, list)) else None
     if slots != ONE_SEED:
         raise MessageError(f'this device holds one seed: it cannot sign with slots {slots}')
@@ -451,7 +451,7 @@ class Device:
             if not (isinstance(epk, bytes) and is_xonly_pubkey(epk) and isinstance(hpk, bytes)
                     and len(hpk) == hashsig.PK_LEN and isinstance(pk, bytes) and is_xonly_pubkey(pk)):
                 raise DeviceError(0, 'bad keys in reply')
-            return P.signup_statement(key_set([(pk, hpk)]), epk, generation, challenge)
+            return P.signup_statement(key_set([(pk, hpk)], 1), epk, generation, challenge)
 
         if screen.pages(screen.SIGNUP, wallet=wallet, generation=generation, context=context, challenge=challenge,
                         hash32=bytes(32)) is None:

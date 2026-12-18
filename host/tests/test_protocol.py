@@ -179,7 +179,7 @@ class Basics(Base):
         their own hash key, with a valid hash signature over the same text."""
         mine = self.h.signup(self.info(), CTX)
         theirs = K.owner_hash_key(K.bip39_seed(K.new_mnemonic()), 0, CTX)
-        statement = P.signup_statement(K.key_set([(bytes.fromhex(mine['keys'][0]['curve']), theirs.public)]),
+        statement = P.signup_statement(K.key_set([(bytes.fromhex(mine['keys'][0]['curve']), theirs.public)], 1),
                                        bytes.fromhex(mine['everyday']), mine['generation'],
                                        bytes.fromhex(mine['challenge']))
         forged = hashsig.sign(theirs, message_hash(CTX, statement), os.urandom(16))
