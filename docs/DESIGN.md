@@ -160,8 +160,18 @@ Bitcoin has no fix once a lone seed leaks: whoever moves the coins first
 keeps them.  Its answer is to make one leaked paper not enough, and the usual
 form is 2-of-3 multisig.  The same carries over.
 
-- The device makes three seeds, each with its own words, kept in three
-  places.  Each derives the same tree.
+- The device makes three seeds.  Each derives the same tree.  How they are
+  backed up is the holder's choice at setup, and a recognizer cannot tell
+  which was made:
+  - **Three papers**, each seed's words in a different place.  Losing the
+    device and a paper together still leaves two.
+  - **Two papers**, and the third seed made on the device and never shown.
+    Fewer words to keep.  A lost device leaves the two papers, which restore
+    onto a new device, make a fresh third seed and swap it in everywhere.
+    Losing the device and a paper together leaves one seed, and owner
+    actions are over.  Bitcoin avoids keys without a backup; here the third
+    is replaceable as long as two papers survive.
+  - **One paper**, the one-seed setup below.
 - At sign-up the recognizer stores three owner key pairs for the account, one
   per seed, each the curve key plus the hash-based key.
 - Every owner action carries signatures from any two of the three.  Sign-in

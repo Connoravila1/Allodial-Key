@@ -45,7 +45,9 @@ freely until something real depends on it.
   in slots numbered 1 to 3: the curve key and the hash-based key.  An owner
   action needs signatures from one slot when there is one, and from two
   different slots when there are three.  This is Bitcoin's 2-of-3 multisig:
-  one stolen seed signs nothing, one lost seed costs nothing.
+  one stolen seed signs nothing, one lost seed costs nothing.  Whether the
+  third seed's words are written down or it lives on the device alone is the
+  holder's choice (DESIGN.md section 6); the recognizer cannot tell.
 - **Key set:** `TH("authority/v0/keyset", count || curve_1 || hash_1 || ...)`,
   over the slots in order, `count` one byte.  It changes when a seed is
   swapped (section 5).
