@@ -89,6 +89,8 @@ bool keychain_slot_device_only(uint8_t slot);
 // keychain_store_slots.  False (nothing changed) if the counts are out of range or two slots hold one key.
 WARN_UNUSED_RESULT bool keychain_set_slots(
     uint8_t threshold, uint16_t device_only, const uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint8_t extra);
+// Slots 2 to n (n - 1 seeds) and the device-only flags, copied out for a replacement; caller has pushed 'seeds'
+void keychain_slots_export(uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint16_t* device_only);
 // The BIP32 master key of a slot (1 to n); caller has pushed 'out'
 WARN_UNUSED_RESULT bool keychain_slot_master(uint8_t slot, struct ext_key* out);
 // Persist the key set under 'aeskey' (with the wallet key, the same one keychain_store used); with a

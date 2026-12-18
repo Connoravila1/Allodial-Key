@@ -525,6 +525,15 @@ uint8_t keychain_slot_count(void) { return slot_n; }
 uint8_t keychain_threshold(void) { return slot_m; }
 bool keychain_slot_device_only(const uint8_t slot) { return slot >= 1 && slot <= slot_n && (slot_device_only >> (slot - 1)) & 1; }
 
+void keychain_slots_export(uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint16_t* device_only)
+{
+    JADE_ASSERT(device_only && (slot_n == 1 || seeds));
+    if (slot_n > 1) {
+        memcpy(seeds, slot_seeds, (size_t)(slot_n - 1) * KEYCHAIN_SLOT_SEED_LEN);
+    }
+    *device_only = slot_device_only;
+}
+
 bool keychain_slot_master(const uint8_t slot, struct ext_key* out)
 {
     JADE_ASSERT(out);

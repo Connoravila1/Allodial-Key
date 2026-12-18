@@ -22,6 +22,11 @@
 
 typedef enum { MNEMONIC_SIMPLE, MNEMONIC_ADVANCED, WORDLIST_PASSPHRASE } wordlist_purpose_t;
 
+// main/process/keyset_setup.c
+bool keyset_gather(char* mnemonic, size_t len, bool* single);
+bool keyset_apply(void);
+void keyset_discard(void);
+
 // main/ui/mnemonic.c
 gui_activity_t* make_mnemonic_setup_type_activity(void);
 gui_activity_t* make_mnemonic_setup_method_activity(bool advanced);
@@ -1138,6 +1143,42 @@ bool derive_keychain(const bool temporary_restore, const char* mnemonic)
     return wallet_created;
 }
 
+// Key-set setup (keyset_setup.c): the 12 words of one seed, new (shown and confirmed) or entered.  The emulator has
+// no way to read words off its display or to type them, so there both give fixed words of the seed's 'index'.
+#ifdef CONFIG_LIBJADE
+static bool keyset_fixed_words(const uint8_t index, char* mnemonic, const size_t len)
+{
+    uint8_t entropy[BIP39_ENTROPY_LEN_128];
+    for (size_t i = 0; i < sizeof(entropy); ++i) {
+        entropy[i] = (uint8_t)(index * 17 + i + 1);
+    }
+    char* words = NULL;
+    JADE_WALLY_VERIFY(bip39_mnemonic_from_bytes(NULL, entropy, sizeof(entropy), &words));
+    JADE_ASSERT(strlen(words) < len);
+    strcpy(mnemonic, words);
+    JADE_WALLY_VERIFY(wally_free_string(words));
+    return true;
+}
+#endif
+
+bool keyset_new_words(const uint8_t index, char* mnemonic, const size_t len)
+{
+#ifdef CONFIG_LIBJADE
+    return keyset_fixed_words(index, mnemonic, len);
+#else
+    return mnemonic_new(12, mnemonic, len);
+#endif
+}
+
+bool keyset_enter_words(const uint8_t index, char* mnemonic, const size_t len)
+{
+#ifdef CONFIG_LIBJADE
+    return keyset_fixed_words(index, mnemonic, len);
+#else
+    return mnemonic_recover(12, false, RECOVERY_WORDS, mnemonic, len);
+#endif
+}
+
 void initialise_with_mnemonic(const bool temporary_restore)
 {
     // At this point we should not have any keys in-memory
@@ -1152,6 +1193,7 @@ void initialise_with_mnemonic(const bool temporary_restore)
 
     // NOTE: temporary wallets default to 'advanced mode'
     bool advanced_mode = temporary_restore;
+    bool key_set = false;
     gui_activity_t* act = NULL;
     // Initial welcome screen, or straight to 'recovery' screen if doing temporary restore
     if (temporary_restore) {
@@ -1159,6 +1201,13 @@ void initialise_with_mnemonic(const bool temporary_restore)
     } else {
         const char* message[] = { "Welcome to", "Allodial Key" };
         if (await_continueback_activity(NULL, message, 2, true)) {
+            // One seed, or a key set of several: with a set the seeds are gathered here, the words of the first
+            // are the 'mnemonic', and the others are held until the keychain is made (keyset_apply)
+            bool single = true;
+            if (!keyset_gather(mnemonic, sizeof(mnemonic), &single)) {
+                goto cleanup;
+            }
+            key_set = !single;
             act = make_mnemonic_setup_type_activity();
         } else {
             // User decided against it
@@ -1166,7 +1215,7 @@ void initialise_with_mnemonic(const bool temporary_restore)
         }
     }
 
-    bool got_mnemonic = false;
+    bool got_mnemonic = key_set;
     while (!got_mnemonic) {
         gui_set_current_activity_ex(act, true);
 
@@ -1280,6 +1329,10 @@ void initialise_with_mnemonic(const bool temporary_restore)
         goto cleanup;
     }
 
+    if (key_set && !keyset_apply()) {
+        goto cleanup;
+    }
+
     if (!temporary_restore) {
         // We need to cache the root mnemonic entropy as it is this that we will persist
         // encrypted to local flash (requiring a passphrase to derive the wallet master key).
@@ -1287,6 +1340,7 @@ void initialise_with_mnemonic(const bool temporary_restore)
     }
 
 cleanup:
+    keyset_discard();
     SENSITIVE_POP(mnemonic);
 }
 #endif // AMALGAMATED_BUILD

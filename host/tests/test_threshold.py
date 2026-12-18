@@ -626,10 +626,12 @@ class HolderRules(Base):
 
     def test_device_swap_needs_a_change_and_a_record(self):
         from authority.holder import DeviceHolder
-        h = DeviceHolder(lambda: None, 0, (bytes(32), bytes(32)), threshold=1)
+        class Device:                      # the keys it has are the ones the recognizer holds
+            def get_owner_keys(self, context, wallet, slot):
+                return b'\x11' * 32, b'\x22' * 32
+        h = DeviceHolder(Device(), 0, (bytes(32), bytes(32)), threshold=1)
         h.known[CTX] = {'account': '00' * 32, 'threshold': 1, 'swap_sequence': 0,
                         'keys': [{'curve': '11' * 32, 'hash': '22' * 32}]}
-        h._keys[(CTX, 1)] = (b'\x11' * 32, b'\x22' * 32)       # the device's keys are the ones the recognizer holds
         with self.assertRaises(HolderError):
             h.swap({'context': CTX, 'challenge': '00' * 16}, CTX, 1)
         with self.assertRaises(HolderError):                  # a slot the device does not have
