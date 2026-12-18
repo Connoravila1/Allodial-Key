@@ -16,15 +16,16 @@ freely until something real depends on it.
 3. **Every owner action is a statement a person reads.**  The device shows
    the exact text before signing; the recognizer rebuilds the same text and
    checks the signature against it.  Nothing is signed that was not shown.
-   A statement that names a key (sign-up) or a value derived from one (a
-   chain's anchor) is composed by the device itself from keys it derives, so
+   A statement that names a key (sign-up, a swap) or a value derived from one
+   (a chain's anchor) is composed by the device itself from keys it derives, so
    the holder's computer cannot put a key of its own in it, and the device
    signs no free text that begins like a statement (section 2).  The
    replacement is the one statement that is not text: the device shows its
    fields (DESIGN.md section 7).
 4. **Owner actions need both owner signatures,** BIP340 and hash-based, over
-   the same hash, always.  Everyday actions need one everyday signature, until
-   the recognizer's curve cutoff (section 6).
+   the same hash, always, from as many seeds as the account requires: one of
+   one, or two of three (section 2).  Everyday actions need one everyday
+   signature, until the recognizer's curve cutoff (section 6).
 5. **Nothing is replayable.**  Sign-up and sign-in answer a fresh challenge;
    everything else carries a number that must grow.
 6. **No number can be driven to its ceiling.**  Each counter may grow only a
@@ -39,16 +40,25 @@ freely until something real depends on it.
   holder's software must check that the context matches where it is
   connecting before asking the device for anything, since the context is what
   the person approves.
-- **Account:** identified by the owner's curve key (32 bytes, hex).  The
-  recognizer learns nothing else about the holder: not the wallet, not other
-  contexts.
+- **Seeds and slots.**  A holder has one seed or three, each with its own
+  words (DESIGN.md section 6).  The account holds one owner key pair per seed,
+  in slots numbered 1 to 3: the curve key and the hash-based key.  An owner
+  action needs signatures from one slot when there is one, and from two
+  different slots when there are three.  This is Bitcoin's 2-of-3 multisig:
+  one stolen seed signs nothing, one lost seed costs nothing.
+- **Key set:** `TH("authority/v0/keyset", count || curve_1 || hash_1 || ...)`,
+  over the slots in order, `count` one byte.  It changes when a seed is
+  swapped (section 5).
+- **Account:** identified by the key set it was created with, which never
+  changes afterwards.  The recognizer learns nothing else about the holder:
+  not the wallet, not other contexts.
 - **Challenge:** 16 random bytes from the recognizer, single use, valid for
   five minutes.
 - **Statement:** a message by the message rules (printable ASCII, 1 to 512
   characters, no space at either end, no two together), signed as
   `TH("authority/v0/message", len(context) || context || statement)`.
 - **Statements the protocol defines** begin with `sign up `, `sign in `,
-  `contact ` or `chain `.  The device signs a statement only through its own
+  `contact `, `chain ` or `swap `.  The device signs a statement only through its own
   request for it (sections 3 and 5), and refuses any other message that begins
   with one of these (or is exactly one of these words).
 - Hex is lowercase.  Numbers are decimal, without leading zeros.
@@ -58,25 +68,27 @@ freely until something real depends on it.
 
 1. The recognizer sends its context and a challenge.
 2. The holder's computer gives the device the context, the generation and the
-   challenge (`authority_signup`).  The device derives the everyday key for
-   that generation and context, and its own hash-based owner key, composes
-   the statement
+   challenge (`authority_signup`).  The device derives, for that context, the
+   owner key pair from each seed it holds, and the everyday key for that
+   generation, composes the statement
 
-   `sign up everyday <everyday key> hash <hash-based owner key> generation <g> challenge <challenge>`
+   `sign up keys <key set> everyday <everyday key> generation <g> challenge <challenge>`
 
-   and signs it with the owner key for that context: the two owner signatures,
-   plus the owner key pair.  It shows "Create an account at <context>", the
-   wallet if not the first, "Everyday key generation #g" and the challenge.
-   The computer rebuilds the statement from the keys the device reports and
-   checks that it is what the device signed, and that the everyday key is the
-   one it holds.  The hash-based owner key is named in the statement so that
-   the curve signature binds it: otherwise whoever relays the sign-up could
-   keep the curve signature and attach a hash key of their own, and own the
-   account once the curve is cut off.  Because the device derives both keys,
-   the computer cannot name any other either.
+   and signs it with the owner keys of one slot, or of two when there are
+   three.  It returns the key pairs, the everyday key and the signatures.  It
+   shows "Create an account at <context>", the wallet if not the first, the
+   number of seeds, "Everyday key generation #g" and the challenge.  The
+   computer rebuilds the key set and the statement from the keys the device
+   reports and checks that it is what the device signed, and that the
+   everyday key is the one it holds.  The key set names every hash-based key
+   so that the curve signatures bind them: otherwise whoever relays the
+   sign-up could keep the curve signatures and attach hash keys of their own,
+   and own the account once the curve is cut off.  Because the device derives
+   every key, the computer cannot name any other either.
 3. The recognizer checks the challenge, that the generation is below 1024,
-   that no account exists for this owner key, and both signatures.  It stores
-   the owner key pair, the everyday key and its generation.
+   that there are one or three key pairs, that no account exists for this key
+   set, and the signatures.  It stores the key pairs, the everyday key and its
+   generation, under the key set as the account.
 
 That is the whole account.  The everyday key is bound by the owner's
 signatures from the start, so the record proves itself to anyone who reads
@@ -90,7 +102,7 @@ it.
 
    `sign in challenge <challenge>`
 
-   and sends it with the account's owner key.
+   and sends it with the account.
 3. The recognizer checks the challenge and the everyday signature against
    the stored everyday key.
 
@@ -99,7 +111,9 @@ No device: day-to-day sign-in is the everyday key's job.
 
 ## 5. Managing the account
 
-All owner actions; each needs the device.
+All owner actions; each needs the device, and each is signed by the slots
+the account requires (section 2).  The computer says which slots sign; the
+device holds the seeds for them.
 
 - **Replace the everyday key.**  The device signs the replacement (DESIGN.md
   section 6) for generation `g` and the new everyday key.  The recognizer
@@ -130,6 +144,27 @@ All owner actions; each needs the device.
   chain from the everyday key it holds, computes the anchor and composes the
   statement (`authority_chain`), showing "Register a sign-in chain at
   <context>", the series, the length and the generation.
+
+- **Swap a seed** (three-seed accounts):
+
+  `swap slot <i> curve <curve key> hash <hash-based key> sequence <n>`
+
+  puts the owner key pair of a new seed into slot `i`, signed by the other two
+  slots.  Accepted only if `n` is greater than the stored swap sequence and at
+  most 1024 more.  The device derives the new pair from the seed it now holds
+  in slot `i` and composes the statement (`authority_swap`), showing "Replace
+  seed #i at <context>" and "Sequence #n".  The old key pair stops counting at
+  once, and the account keeps its name.  For a seed that was stolen, lost or
+  is being retired, the holder swaps it at every recognizer, one by one; the
+  computer keeps the list.  Until a recognizer has the swap, the other two
+  slots still sign there, so nothing breaks half way.  Handing an account to
+  someone else would be the same swap, three times, but the statement would
+  name a key that another person's device derived, which breaks rule 3 as it
+  stands; how the old holder checks that key is not settled.  A one-seed
+  account stays one seed; moving it to three is not defined yet.  The everyday key comes from all three seeds
+  together (DESIGN.md section 3), so after a swap the device derives a
+  different one: replace the everyday key there too, before registering a new
+  chain.
 
 The device itself signs no generation above 1023 and no sequence or series
 above 2^20, and no chain longer than 10,000; the reference recognizer bounds
@@ -181,7 +216,9 @@ Per account:
 
 | Field | Public? |
 |---|---|
-| owner key, hash-based owner key | yes: public keys |
+| account (the first key set) | yes |
+| per slot: owner key, hash-based owner key | yes: public keys |
+| swap sequence | yes |
 | everyday key, generation | yes |
 | contact address, sequence | the address is the holder's choice to share |
 | chain: generation, series, current value, position | yes: used values only |
@@ -198,13 +235,16 @@ Version 0 runs over HTTP with JSON bodies, hex for bytes, under
 | Request | Body | Reply |
 |---|---|---|
 | `GET info` | | `{context, challenge, cutoff}` |
-| `POST signup` | `{owner, hash_owner, everyday, generation, challenge, sig, hash_sig}` | `{ok}` |
-| `POST signin` | `{owner, challenge, sig}` | `{ok}` |
-| `POST replace` | `{owner, generation, everyday, sig, hash_sig}` | `{ok}` |
-| `POST contact` | `{owner, address, sequence, sig, hash_sig}` | `{ok}` |
-| `POST chain` | `{owner, generation, series, anchor, length, sig, hash_sig}` | `{ok}` |
-| `POST signin-chain` | `{owner, value}` | `{ok, position}` |
+| `POST signup` | `{keys, everyday, generation, challenge, sigs}` | `{ok, account}` |
+| `POST signin` | `{account, challenge, sig}` | `{ok}` |
+| `POST replace` | `{account, generation, everyday, sigs}` | `{ok}` |
+| `POST contact` | `{account, address, sequence, sigs}` | `{ok}` |
+| `POST chain` | `{account, generation, series, anchor, length, sigs}` | `{ok}` |
+| `POST swap` | `{account, slot, curve, hash, sequence, sigs}` | `{ok}` |
+| `POST signin-chain` | `{account, value}` | `{ok, position}` |
 
+`keys` is a list of one or three `{curve, hash}`, in slot order.  `sigs` is a
+list of `{slot, sig, hash_sig}`, one per signing slot, slots counted from 1.
 Refusals are `{ok: false, error}` with a short reason.  Other carriers (the
 passkey standard with secp256k1, for instance) can carry the same statements
 later.

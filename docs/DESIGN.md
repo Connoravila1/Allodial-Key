@@ -87,6 +87,13 @@ m / P' / w'                                wallet w
   `TH` is BIP340's tagged hash.  The name alone gives the path, so a seed
   restores every address whose name you remember, with no list.
 - Every key signs as an untweaked x-only BIP340 key.
+- **With three seeds** (section 6), each seed derives this same tree, and an
+  account holds the owner keys of all three.  The everyday key for a context
+  and generation is made from all three seeds' everyday keys there, `k1`,
+  `k2`, `k3`: the integer `TH("authority/v0/everyday3", k1 || k2 || k3)`
+  modulo the curve order (refused if zero), so one stolen seed cannot sign
+  in.  The device hands the computer all three everyday branches, and the
+  computer combines them.  With one seed the everyday key is `k1`, as before.
 
 Why the owner branch is non-hardened below `0'` and the everyday branch is
 hardened:
@@ -166,8 +173,9 @@ form is 2-of-3 multisig.  The same carries over.
   from this seed are now these", with the new seed's keys for that context.
   It has to be done at every recognizer, one by one, and the computer keeps
   the list.
-- Handing an account to someone else is the same swap for all three, to the
-  new holder's keys.
+- Handing an account to someone else would be the same swap for all three,
+  to the new holder's keys; how the old holder checks keys their own device
+  did not derive is not settled (PROTOCOL.md section 5).
 - A one-seed setup stays possible and behaves like single-key Bitcoin,
   including the race.
 
