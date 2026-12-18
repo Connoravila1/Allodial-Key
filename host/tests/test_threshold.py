@@ -639,6 +639,18 @@ class HolderRules(Base):
         with self.assertRaises(HolderError):                  # no record of an account there
             h.swap({'context': 'other.example', 'challenge': '00' * 16}, 'other.example', 1)
 
+    def test_replace_refuses_a_generation_kept_for_an_older_seed_set(self):
+        """A kept generation whose branches are not the current seeds' is refused (the fuzz scenario once reused a
+        holder whose kept map was stale); a generation above every kept one is accepted."""
+        seeds = [bytes([i]) * 64 for i in (1, 2, 3)]
+        h = SoftwareHolder(seeds)
+        rec = Recognizer(CTX)
+        h.kept[16] = [(bytes(32), bytes(32))] * 3      # branches no current seed gives
+        with self.assertRaisesRegex(HolderError, 'still kept'):
+            h.replace(rec.info(), CTX, 16)
+        h.kept.clear()
+        self.assertTrue(h.replace(rec.info(), CTX, 16))
+
     def test_device_client_takes_slots_it_has(self):
         from authority.device import Device, signing_slots
         from authority.message import MessageError

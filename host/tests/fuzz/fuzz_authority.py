@@ -397,10 +397,11 @@ def target_recognizer(rng, seconds, fnd):
             h = rng.choice(holders)
             h = SoftwareHolder(h.seeds) if rng.random() < .5 else h     # fresh chain/generation state sometimes
             h.generation = 0
+            h.kept.clear()      # a new scenario is a new recognizer: no kept branches of an earlier one's generations
             try:
                 sc.run(h)
             except Exception as e:      # noqa: BLE001
-                fnd.add('recognizer', 'scenario failed', error=repr(e))
+                fnd.add('recognizer', 'scenario failed', error=repr(e), seed=getattr(fnd, 'seed', None), iteration=stats['iterations'])
             # random JSON against a populated recognizer
             for _ in range(200):
                 name, body = random_json_body(rng)
@@ -801,6 +802,7 @@ def run(target, seconds, seed):
     fnd, stats = Findings(), {}
     for name in names:
         rng = random.Random(f'{seed}/{name}')
+        fnd.seed = f'{seed}/{name}'
         stats[name] = TARGETS[name](rng, seconds / len(names), fnd)
     return stats, fnd
 
