@@ -54,8 +54,8 @@ software (tests only).  Chain position and (software) generation are kept in --h
   swap-all SLOT                         the same at every recognizer in the list, one by one (no --url)
   recognizers                           the list: where this holder signed up (kept in --home with the state)
 
-Several seeds (tests only, until the device holds them): --software-seed MNEMONIC once per seed, in slot
-order, 1 to 15, and --threshold m (default a majority).  Every owner action is then signed by m of them, and
+Several seeds: a device that holds them needs no option here.  In software, for tests only: --software-seed
+MNEMONIC once per seed, in slot order, 1 to 15, and --threshold m (default a majority).  Every owner action is then signed by m of them, and
 the everyday key needs every seed.  --name keeps the state file after a seed is replaced.
 
   new-test-seed                         print a fresh 12-word mnemonic (TEST ONLY)

@@ -346,6 +346,12 @@ void keyset_replace_seed(void)
         await_error_2("No key set", "to change here");
         return;
     }
+    if (m == n) {
+        // Every seed signs every swap, the replaced one too: once it is wiped here no recognizer would take the new
+        // one, and the accounts would be lost
+        await_error_3("Every seed must sign,", "so none can be", "replaced here");
+        return;
+    }
 
     char labels[KEYCHAIN_SLOTS_MAX][24];
     for (size_t i = 0; i < n; ++i) {

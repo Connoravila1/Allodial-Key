@@ -241,6 +241,29 @@ class SetupUi(unittest.TestCase):
         self.assertEqual(self.slot_key(2), owner_key(16))
         self.assertEqual(self.slot_key(3), owner_key(2))
 
+    def test_replace_is_refused_when_every_seed_must_sign(self):
+        """2 of 2: the replaced seed would have to sign its own swap, and it would be gone."""
+        self.begin()
+        self.step('right', 2)                                # Other
+        self.step()
+        self.step('left')                                    # 2 seeds
+        self.step()
+        self.step()                                          # 2 of 2
+        self.step()                                          # new seeds
+        for k in range(2):                                   # both written down
+            self.step()
+        for k in range(3):                                   # 2 word screens and the summary
+            self.step()
+        self.set_pin()
+        self.assertEqual(self.keyset(), (2, 2, []))
+        self.to_options()
+        self.step(name='replace-refused-every-seed-signs')
+        self.step()                                          # Continue
+        self.leave_options()
+        self.assertEqual(self.keyset(), (2, 2, []))
+        self.assertEqual(self.slot_key(1), owner_key(0))
+        self.assertEqual(self.slot_key(2), owner_key(1))
+
     def test_replace_the_first_seed_and_keep_it_device_only(self):
         self.begin()
         self.choose_two_of_three()
