@@ -51,6 +51,11 @@ class Holder:
         # Written at sign-up and by swap_applied; the caller keeps it between runs (the CLI does).  After a
         # seed is replaced it is how the holder knows which slots still match the keys a recognizer has.
         self.known = {}
+        # generation -> [(chain code, private key)], one per seed: the everyday branches in use.  They are
+        # everyday secrets, not owner secrets: replacing a seed leaves them as they were, so that sign-in keeps
+        # working at every recognizer still at that generation.  A generation is dropped once no recognizer in
+        # `known` is at it (and it is not the newest).  The caller keeps them in the secret store.
+        self.kept = {}
 
     # backend ------------------------------------------------------------------
     def _slot_keys(self, context: str, slot: int):
@@ -68,9 +73,24 @@ class Holder:
         """(new everyday key, [(slot, sig, hash_sig)])"""
         raise NotImplementedError
 
-    def _everyday_branches(self):
-        """[(chain code, private key)] of the current generation, one per seed"""
+    def _everyday_branches(self, generation: int = None):
+        """[(chain code, private key)] of a generation (default the newest), one per seed"""
         raise NotImplementedError
+
+    def _gen(self, context: str) -> int:
+        """The everyday generation this recognizer's record is at (the newest if the holder has no record)."""
+        rec = self.known.get(context)
+        return rec['generation'] if rec and 'generation' in rec else self.generation
+
+    def _kept_is_current(self, generation: int) -> bool:
+        """True if the kept branches of a generation are those the current seeds give."""
+        return True
+
+    def _prune(self):
+        """Drop the kept branches of a generation no recognizer is at any more."""
+        need = {self.generation} | {r['generation'] for r in self.known.values() if 'generation' in r}
+        for g in [g for g in self.kept if g not in need]:
+            del self.kept[g]
 
     # The statements of the protocol.  Here, from the holder's own keys; DeviceHolder has the device
     # compose and show them itself, so the host cannot name a key in one.
@@ -82,14 +102,14 @@ class Holder:
         account at this generation"""
         everyday = xonly_pubkey(self._everyday_seckey(context))
         pairs = self._all_keys(context)
-        sigs = self._owner_sign(context, slots, P.signup_statement(K.key_set(pairs, self.threshold), everyday, self.generation,
+        sigs = self._owner_sign(context, slots, P.signup_statement(K.key_set(pairs, self.threshold), everyday, self._gen(context),
                                                                    challenge))
         return pairs, everyday, sigs
 
     def _chain_signed(self, context: str, series: int, length: int, slots):
         """(anchor, [(slot, sig, hash_sig)])"""
         anchor = P.chain_anchor(P.chain_seed(self._everyday_seckey(context), series), length)
-        return anchor, self._owner_sign(context, slots, P.chain_statement(self.generation, series, anchor, length))
+        return anchor, self._owner_sign(context, slots, P.chain_statement(self._gen(context), series, anchor, length))
 
     def _contact_signed(self, context: str, address: str, sequence: int, slots):
         """[(slot, sig, hash_sig)]"""
@@ -101,7 +121,7 @@ class Holder:
 
     # shared -------------------------------------------------------------------
     def _everyday_seckey(self, context: str) -> bytes:
-        return K.everyday_seckey_from_branches(self._everyday_branches(), context)
+        return K.everyday_seckey_from_branches(self._everyday_branches(self._gen(context)), context)
 
     @staticmethod
     def _check_context(info, expect: str) -> str:
@@ -154,10 +174,11 @@ class Holder:
         if not 0 <= self.generation <= P.SIGNUP_GENERATION_MAX:
             raise HolderError(f'a sign-up needs a generation below {P.SIGNUP_GENERATION_MAX + 1}')
         slots = list(range(1, self.threshold + 1))   # every seed is current at sign-up
+        self.known.pop(context, None)
         pairs, everyday, sigs = self._signup_signed(context, challenge, slots)
         keys = [{'curve': c.hex(), 'hash': h.hex()} for c, h in pairs]
         self.known[context] = {'account': K.key_set(pairs, self.threshold).hex(), 'threshold': self.threshold, 'keys': keys,
-                               'swap_sequence': 0}
+                               'swap_sequence': 0, 'generation': self.generation}
         return {'keys': keys, 'threshold': self.threshold, 'everyday': everyday.hex(), 'generation': self.generation,
                 'challenge': challenge.hex(), 'sigs': self._sigs(sigs)}
 
@@ -172,12 +193,18 @@ class Holder:
         context = self._check_context(info, expect)
         if not 0 <= new_generation <= P.GENERATION_MAX:
             raise HolderError(f'the device signs generations up to {P.GENERATION_MAX}')
+        if new_generation in self.kept and not self._kept_is_current(new_generation):
+            raise HolderError(f'generation {new_generation} is still kept for a recognizer that has not had the '
+                              'swap: use a higher one')
         new, sigs = self._owner_replace(context, new_generation, self._signers(context))
         body = {'account': self._account_id(context), 'generation': new_generation, 'everyday': new.hex(),
                 'sigs': self._sigs(sigs)}
         self._moved_to(new_generation)
+        if context in self.known:
+            self.known[context]['generation'] = new_generation
         if xonly_pubkey(self._everyday_seckey(context)) != new:
             raise HolderError('the new everyday branch does not match the replacement')
+        self._prune()
         self.chains.pop(context, None)   # a chain belongs to one generation
         return body
 
@@ -197,14 +224,14 @@ class Holder:
         if not 0 <= series <= P.DEVICE_SEQUENCE_MAX:
             raise HolderError(f'the device signs series up to {P.DEVICE_SEQUENCE_MAX}')
         anchor, sigs = self._chain_signed(context, series, length, self._signers(context))
-        self.chains[context] = {'series': series, 'generation': self.generation, 'position': length}
-        return {'account': self._account_id(context), 'generation': self.generation, 'series': series,
+        self.chains[context] = {'series': series, 'generation': self._gen(context), 'position': length}
+        return {'account': self._account_id(context), 'generation': self._gen(context), 'series': series,
                 'anchor': anchor.hex(), 'length': length, 'sigs': self._sigs(sigs)}
 
     def signin_chain(self, info, expect: str) -> dict:
         context = self._check_context(info, expect)
         st = self.chains.get(context)
-        if st is None or st['generation'] != self.generation:
+        if st is None or st['generation'] != self._gen(context):
             raise HolderError('no chain registered for this generation')
         if st['position'] < 1:
             raise HolderError('chain used up: register a new series')
@@ -271,6 +298,8 @@ class SoftwareHolder(Holder):
         seed to sign the swap of that slot with, as a retiring seed still can."""
         if not isinstance(slot, int) or not 1 <= slot <= self.slot_count:
             raise HolderError('no such slot')
+        for g in {self.generation} | {r['generation'] for r in self.known.values() if 'generation' in r}:
+            self._everyday_branches(g)      # the branches in use stay as they are: they are not owner secrets
         if keep_old:
             self.retired[slot] = self.seeds[slot - 1]
         self.seeds[slot - 1] = bytes(seed)
@@ -319,8 +348,14 @@ class SoftwareHolder(Holder):
         new = K.everyday_pubkey_from_seeds(self.seeds, self.wallet, generation, context)
         return new, self._sign_hash(context, slots, K.replace_hash(context, generation, new))
 
-    def _everyday_branches(self):
-        return [K.everyday_branch(s, self.wallet, self.generation) for s in self.seeds]
+    def _kept_is_current(self, generation):
+        return self.kept[generation] == [K.everyday_branch(s, self.wallet, generation) for s in self.seeds]
+
+    def _everyday_branches(self, generation=None):
+        g = self.generation if generation is None else generation
+        if g not in self.kept:
+            self.kept[g] = [K.everyday_branch(s, self.wallet, g) for s in self.seeds]
+        return self.kept[g]
 
 
 class DeviceHolder(Holder):
@@ -416,5 +451,8 @@ class DeviceHolder(Holder):
         self.everyday = self.device.get_everyday(generation, self.wallet)
         self.generation = generation
 
-    def _everyday_branches(self):
+    def _gen(self, context):
+        return self.generation      # one seed, one everyday branch: the one this computer was given
+
+    def _everyday_branches(self, generation=None):
         return [self.everyday]

@@ -5,6 +5,7 @@ code and private key, JSON) and the holder secrets that unlock the device (32
 bytes each, by holder id).  A store keeps them by (kind, name):
 
   kind 'everyday'  name '0', '1', ...      the wallet number; the value is the JSON of everyday-N.json
+                   name '0-3'              a wallet's branches kept for a generation (several seeds, cli.py)
   kind 'holder'    name 32 hex characters  the holder id; the value is the 32 secret bytes
 
   put(kind, name, data)     durable: returns only when the value can be read back
@@ -475,7 +476,7 @@ class SecretService:
 
 # -- the stores --------------------------------------------------------------------------------------
 
-_NAME = {'everyday': re.compile(r'[0-9]{1,10}'), 'holder': re.compile(r'[0-9a-f]{32}')}
+_NAME = {'everyday': re.compile(r'[0-9]{1,10}(-[0-9]{1,10})?'), 'holder': re.compile(r'[0-9a-f]{32}')}
 
 
 def check_kind_name(kind: str, name: str):
@@ -586,7 +587,11 @@ class FileStore:
     """Files in a directory, byte for byte as before: everyday-N.json, and holder-secrets.json."""
 
     HOLDERS = 'holder-secrets.json'
-    _EVERYDAY = re.compile(r'everyday-([0-9]{1,10})\.json')
+    _EVERYDAY = re.compile(r'everyday-([0-9]{1,10}(?:-[0-9]{1,10})?)\.json')
+
+    @staticmethod
+    def _everyday_name(name: str) -> str:
+        return '-'.join(str(int(x)) for x in name.split('-'))
 
     def __init__(self, directory: str):
         self.dir = directory
@@ -608,7 +613,7 @@ class FileStore:
             except HolderFileError as e:
                 raise SecretStoreError(str(e))
         try:
-            with open(self._file(f'everyday-{int(name)}.json'), 'rb') as f:
+            with open(self._file(f'everyday-{self._everyday_name(name)}.json'), 'rb') as f:
                 return f.read()
         except FileNotFoundError:
             return None
@@ -622,7 +627,7 @@ class FileStore:
                 raise SecretStoreError(str(e))
             return
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
-        fd = os.open(self._file(f'everyday-{int(name)}.json'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(self._file(f'everyday-{self._everyday_name(name)}.json'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'wb') as f:
             f.write(data)
 
@@ -635,7 +640,7 @@ class FileStore:
                 raise SecretStoreError(str(e))
             return
         try:
-            os.unlink(self._file(f'everyday-{int(name)}.json'))
+            os.unlink(self._file(f'everyday-{self._everyday_name(name)}.json'))
         except FileNotFoundError:
             pass
 
@@ -651,7 +656,8 @@ class FileStore:
             found = [self._EVERYDAY.fullmatch(n) for n in os.listdir(self.dir)]
         except FileNotFoundError:
             return []
-        return sorted((str(int(m.group(1))) for m in found if m), key=int)
+        return sorted((self._everyday_name(m.group(1)) for m in found if m),
+                      key=lambda n: [int(x) for x in n.split('-')])
 
     def secret_files(self) -> list:
         """The files in this directory that hold secrets."""
@@ -695,7 +701,7 @@ class StoreHolder:
         self.store.put('holder', holder_id.hex(), secret)
 
 
-def get_everyday(store, wallet: int):
+def get_everyday(store, wallet):
     """The kept everyday branch as a dict (wallet, generation, chain_code, privkey), or None."""
     raw = store.get('everyday', str(wallet))
     if raw is None:
@@ -709,7 +715,7 @@ def get_everyday(store, wallet: int):
     return d
 
 
-def put_everyday(store, wallet: int, record: dict):
+def put_everyday(store, wallet, record: dict):
     store.put('everyday', str(wallet), json.dumps(record, indent=1).encode())
 
 

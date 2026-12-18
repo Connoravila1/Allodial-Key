@@ -203,6 +203,13 @@ def run_protocol(a, home: Home, store) -> int:
             state = home.load_optional(name)
             if a.cmd != 'recognizers':
                 holder = SoftwareHolder(seeds, w, state.get('generation', 0), a.threshold)
+                # the everyday branches kept for the generations in use: a replaced seed leaves them as they were
+                for g in state.get('kept_generations', []):
+                    d = get_everyday(store(), f'{w}-{g}')
+                    if d is None or d.get('holder') != label:
+                        raise SystemExit(f'the kept everyday branches of generation {g} are missing from '
+                                         f'{store().describe()} or belong to another holder')
+                    holder.kept[g] = record_branches(d)
                 for item in a.old_seed or []:
                     slot, _, m = item.partition('=')
                     if not slot.isdigit() or not K.mnemonic_valid(m):
@@ -229,6 +236,13 @@ def run_protocol(a, home: Home, store) -> int:
             out = {'chains': holder.chains, 'recognizers': holder.known}
             if a.software_seed:
                 out['generation'] = holder.generation
+                for g, branches in holder.kept.items():
+                    rec = dict(secret_everyday_record(w, g, branches), holder=label)
+                    if get_everyday(store(), f'{w}-{g}') != rec:
+                        put_everyday(store(), f'{w}-{g}', rec)
+                for g in set(state.get('kept_generations', [])) - set(holder.kept):
+                    store().delete('everyday', f'{w}-{g}')       # no recognizer is at it any more
+                out['kept_generations'] = sorted(holder.kept)
             elif a.cmd == 'replace':
                 put_everyday(store(), w, everyday_record(w, holder.generation, *holder.everyday))
             home.save(name, out)

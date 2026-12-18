@@ -431,7 +431,7 @@ class OneSeed(Base):
         self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
         # the seed is swapped for another, signed by the seed being retired
         h.set_seed(1, new_seed(), keep_old=True)
-        self.refused(rec.signin(h.signin(rec.info(), CTX)), 'bad signature')       # a new seed, a new everyday key
+        self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])        # the kept everyday branches are not owner secrets
         body = h.swap(rec.info(), CTX, 1)
         self.assertEqual([s['slot'] for s in body['sigs']], [1])
         self.assertTrue(rec.swap(body)['ok'])
@@ -476,7 +476,7 @@ class Story(Base):
         if n > 1:
             # until a recognizer has the swap, the slots that still match sign there
             self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'still@example.org', 2))['ok'])
-            self.refused(rec.signin(h.signin(rec.info(), CTX)), 'bad signature')    # everyday needs every seed
+            self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])       # sign-in goes on with the kept branches
         body = h.swap(rec.info(), CTX, 1)
         self.assertTrue(rec.swap(body)['ok'])
         h.swap_applied(CTX, body)
@@ -488,7 +488,7 @@ class Story(Base):
         self.refused(rec.contact(self.contact_body([1] + others, before + 2, 'old@example.org', h=old)),
                      'bad owner signature')
         # the everyday key now comes from other seeds: replaced, as the protocol says, before a new chain
-        self.refused(rec.signin(h.signin(rec.info(), CTX)), 'bad signature')
+        self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])        # until then the kept branches still sign in
         self.assertTrue(rec.replace(h.replace(rec.info(), CTX, 2))['ok'])
         self.assertTrue(rec.signin(h.signin(rec.info(), CTX))['ok'])
         self.refused(rec.signin(old.signin(rec.info(), CTX)), 'bad signature')
@@ -527,6 +527,65 @@ class Story(Base):
         for i in range(3):
             partial = SoftwareHolder([seeds[j] if j != i else new_seed() for j in range(3)], threshold=2)
             self.assertNotEqual(partial._everyday_seckey(CTX), full._everyday_seckey(CTX))
+
+
+class KeptEveryday(Base):
+    """A replaced seed does not take the everyday branches in use with it: sign-in goes on at every recognizer
+    that has not had the swap, each at the generation its own record says."""
+
+    def test_sign_in_at_unswapped_recognizers_after_a_seed_is_replaced(self):
+        x, y = Recognizer('x.example', now=Clock()), Recognizer('y.example', now=Clock())
+        h = SoftwareHolder([new_seed() for _ in range(3)])
+        old = SoftwareHolder(h.seeds[:])
+        for r in (x, y):
+            self.assertTrue(r.signup(h.signup(r.info(), r.context))['ok'])
+        self.assertEqual(sorted(h.kept), [0])
+        h.set_seed(1, new_seed())                               # lost or stolen: no old seed to sign with
+        # swap and everyday replacement at X only
+        sx = h.swap(x.info(), 'x.example', 1)
+        self.assertEqual([s['slot'] for s in sx['sigs']], [2, 3])
+        self.assertTrue(x.swap(sx)['ok'])
+        h.swap_applied('x.example', sx)
+        self.assertTrue(x.replace(h.replace(x.info(), 'x.example', 1))['ok'])
+        self.assertEqual((h.known['x.example']['generation'], h.known['y.example']['generation']), (1, 0))
+        self.assertEqual(sorted(h.kept), [0, 1])                # Y is still at generation 0
+        # Y, unswapped and at the old generation: sign-in works, and so does an owner action by slots 2 + 3
+        self.assertTrue(y.signin(h.signin(y.info(), 'y.example'))['ok'])
+        self.assertTrue(x.signin(h.signin(x.info(), 'x.example'))['ok'])
+        self.assertEqual(h._signers('y.example'), [2, 3])
+        self.assertTrue(y.contact(h.set_contact(y.info(), 'y.example', 'me@example.org', 1))['ok'])
+        self.assertTrue(x.contact(h.set_contact(x.info(), 'x.example', 'me@example.org', 1))['ok'])
+        self.assertEqual([s['slot'] for s in h.set_contact(x.info(), 'x.example', 'a@b.example', 2)['sigs']], [1, 2])
+        # the old holder's key at X no longer signs in; the chain follows the recognizer's own generation
+        self.assertFalse(x.signin(old.signin(x.info(), 'x.example'))['ok'])
+        self.assertTrue(y.chain(h.register_chain(y.info(), 'y.example', 1, 3))['ok'])
+        self.assertEqual(h.chains['y.example']['generation'], 0)
+        self.assertTrue(y.signin_chain(h.signin_chain(y.info(), 'y.example'))['ok'])
+        # a generation still kept for Y cannot be reused for a different key
+        with self.assertRaises(HolderError):
+            h.replace(x.info(), 'x.example', 0)
+        # now Y: swap, then the everyday replacement, and the old generation's branches are dropped
+        sy = h.swap(y.info(), 'y.example', 1)
+        self.assertTrue(y.swap(sy)['ok'])
+        h.swap_applied('y.example', sy)
+        self.assertTrue(y.signin(h.signin(y.info(), 'y.example'))['ok'])       # swapped, not yet replaced
+        self.assertEqual(sorted(h.kept), [0, 1])
+        self.assertTrue(y.replace(h.replace(y.info(), 'y.example', 1))['ok'])
+        self.assertEqual(sorted(h.kept), [1])                    # no recognizer is at generation 0 any more
+        self.assertTrue(y.signin(h.signin(y.info(), 'y.example'))['ok'])
+        self.assertTrue(x.signin(h.signin(x.info(), 'x.example'))['ok'])
+
+    def test_kept_branches_are_what_the_old_seeds_gave(self):
+        h = SoftwareHolder([new_seed() for _ in range(3)])
+        before = h._everyday_branches(0)
+        h.set_seed(2, new_seed())
+        self.assertEqual(h._everyday_branches(0), before)
+        self.assertNotEqual(h._everyday_branches(1), before)
+
+    def test_one_seed_holder_without_a_record_is_as_before(self):
+        seed = new_seed()
+        h = SoftwareHolder(seed, generation=3)
+        self.assertEqual(h._everyday_seckey(CTX), K.everyday_seckey_from_branch(*K.everyday_branch(seed, 0, 3), CTX))
 
 
 class HolderRules(Base):
@@ -676,9 +735,11 @@ class Cli(unittest.TestCase):
             new = K.new_mnemonic()
             seeds2 = ['--software-seed', m[0], '--software-seed', new, '--software-seed', m[2], '--name', label]
             code, out = self.run_cli(*base, *seeds2, '--url', ua, 'signin', 'a.example')
-            self.assertEqual(code, 1, out)                       # the everyday key is not the one it holds
+            self.assertEqual(code, 0, out)                       # the kept everyday branches still sign in
+            self.assertTrue(os.path.exists(os.path.join(home, 'everyday-0-0.json')))
             code, out = self.run_cli(*base, *seeds2, 'swap-all', '2')
             self.assertEqual(code, 0, out)
+            self.assertEqual(sorted(f for f in os.listdir(home) if f.startswith('everyday-')), ['everyday-0-1.json'])
             for r in (ra, rb):
                 (a,) = r.accounts.values()
                 self.assertEqual(a['swap_sequence'], 1)
