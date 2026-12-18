@@ -19,9 +19,8 @@ from authority import cli
 from authority import keys as K
 from authority import protocol as P
 from authority.holder import HolderError, SoftwareHolder
-from authority.message import message_hash
 from authority.recognizer import Recognizer
-from authority.secp import N, schnorr_sign, tagged_hash, xonly_pubkey
+from authority.secp import N, xonly_pubkey
 from authority.server import Client, make_server
 
 CTX = 'shop.example'

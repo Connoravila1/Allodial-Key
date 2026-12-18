@@ -505,6 +505,42 @@ class TestSecurity(WebCase):
         self.assertTrue(all(set(v) == {'account', 'generation', 'expires'} for v in self.site.sessions.values()))
 
 
+class TestSeveralSeeds(WebCase):
+    """Sign-in, sign-up and a contact address in the browser flow, for a holder with several seeds."""
+
+    SEEDS = [K.bip39_seed(m) for m in (MNEMONIC, 'legal winner thank year wave sausage worth useful legal winner thank yellow',
+                                       'letter advice cage absurd amount doctor acoustic avoid letter advice cage above')]
+
+    def setUp(self):
+        super().setUp()
+        holder = SoftwareHolder(self.SEEDS)
+        self.app.make_holder = lambda: (holder, lambda: None)
+
+    def test_signup_signin_contact(self):
+        acct = self.signup()
+        self.assertIn('Your account', acct.body)
+        (account,) = self.site.rec.accounts
+        record = self.site.rec.accounts[account]
+        self.assertEqual((len(record['keys']), record['threshold']), (3, 2))
+        self.assertEqual(len(record['signup']['sigs']), 2)
+        self.assertEqual(account, self.app.make_holder()[0]._account_id(self.site.rec.context))
+        self.b.post(self.site_url + '/signout', {})
+        r = self.submit(self.approve(self.approval(self.home_link())))
+        self.assertEqual(r.status, 303)
+        self.assertIn('Your account', self.account().body)
+        r = self.b.post(self.site_url + '/contact', {'address': 'me@example.org'})
+        r = self.submit(self.approve(self.approval(r.headers['Location'])))
+        self.assertEqual(r.status, 303)
+        self.assertIn('Contact address: me@example.org', self.account().body)
+        self.assertEqual(self.site.rec.accounts[account]['sequence'], 1)
+
+    def test_one_seed_and_three_seeds_side_by_side(self):
+        self.signup()
+        other = SoftwareHolder(K.bip39_seed(MNEMONIC))          # a one-seed holder at the same site
+        self.assertTrue(self.site.rec.signup(other.signup(self.site.rec.info(), self.site.rec.context))['ok'])
+        self.assertEqual(sorted(len(a['keys']) for a in self.site.rec.accounts.values()), [1, 3])
+
+
 class TestSessions(WebCase):
     def test_session_ends_after_replace(self):
         """After the everyday key is replaced, a session made with the old key is ended at its next request."""
