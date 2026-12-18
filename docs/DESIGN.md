@@ -140,11 +140,54 @@ side trusts in the end.
 | Watch-only key | Privacy only: whoever has it can link that wallet's owner keys. Nobody can sign. | Same weakness as a leaked Bitcoin xpub. Separate wallets for things that must stay apart. |
 | Computer (everyday generation g) | The thief can sign as your everyday key until it is replaced. | The device signs, with each context's owner key, "the everyday key for this context is now the one from generation g+1" (`authority_replace`). |
 | Device | Nothing, if the PIN holds. | New device, same seed. |
-| Seed | Everything. | None, as with a stolen Bitcoin seed. |
+| Seed (one-seed setup) | Everything. | None, as with a stolen Bitcoin seed. |
+| One seed of three (planned) | Nothing alone. | The other two swap it out; see below. |
 
 The replacement: `TH("authority/v0/replace", len(context) || context ||
 be32(g) || new everyday key)`, signed by the owner key.  The device derives
 the new everyday key itself, so a host cannot slip in a key of its own.
+
+### Three seeds, any two (planned, 17 December 2026)
+
+Bitcoin has no fix once a lone seed leaks: whoever moves the coins first
+keeps them.  Its answer is to make one leaked paper not enough, and the usual
+form is 2-of-3 multisig.  The same carries over.
+
+- The device makes three seeds, each with its own words, kept in three
+  places.  Each derives the same tree.
+- At sign-up the recognizer stores three owner key pairs for the account, one
+  per seed, each the curve key plus the hash-based key.
+- Every owner action carries signatures from any two of the three.  Sign-in
+  is unchanged; it is the everyday key's job.
+- A stolen seed signs nothing alone, so there is no window in which the thief
+  can act.  A lost seed costs nothing, since the other two still do
+  everything.
+- Swapping a seed is an ordinary owner action: the other two sign "the keys
+  from this seed are now these", with the new seed's keys for that context.
+  It has to be done at every recognizer, one by one, and the computer keeps
+  the list.
+- Handing an account to someone else is the same swap for all three, to the
+  new holder's keys.
+- A one-seed setup stays possible and behaves like single-key Bitcoin,
+  including the race.
+
+What it does not change.  The device holds all three seeds behind one PIN, so
+a broken device gives up all three; Bitcoin multisig answers that with one
+seed per device, and the design leaves room for it later.  Three papers kept
+together are one seed.
+
+Cost.  Two dual signatures per owner action, about 19 KB of hash-based
+signature instead of 9.5 KB and roughly twice the device time; three
+hash-based keys made at sign-up.  To be measured on the LilyGO.
+
+A recognizer may also hold a seed swap for some days and tell the contact
+address, as a vault does (BIP345, proposed for Bitcoin, not active).
+Optional, for recognizers that want it.
+
+Considered and set aside: committing at sign-up to a fingerprint of the next
+owner key (pre-rotation, as in KERI).  It leaves the thief a window, and a
+public form of the next key cannot include the hash-based key, since
+hash-based keys have no public derivation.
 
 
 ## 7. What the device does
