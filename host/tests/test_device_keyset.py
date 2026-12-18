@@ -652,6 +652,30 @@ class OldSeeds(unittest.TestCase):
         finally:
             self.seeds[slot - 1], self.cur[slot - 1] = K.bip39_seed(fixed_words(slot - 1)), fixed_words(slot - 1)
 
+    def test_a_new_computer_finds_the_account_with_the_current_and_the_old_seeds(self):
+        self.make_account()
+        rec = self.rec
+        slot = self.N
+        old_pair = self.keys(slot)
+        self.replace_on_device(slot, SPARE)
+        try:
+            # a holder that has never seen the account: nothing is known, the recognizer holds the old key of `slot`
+            new = DeviceHolder(self.dev, 0, self.dev.get_everyday_branches(0))
+            found = []
+            for old in (False, True):
+                for key in new.find_keys(CTX, old):
+                    found += [c for c in rec.find({'curve': key.hex()})['accounts'] if c not in found]
+                if found:
+                    break
+            (c,) = found             # (with one seed only its old key is the recognizer's: found by that)
+            got = new.adopt(rec.info(), CTX, [c])
+            self.assertEqual(got['keys'][slot - 1], {'curve': old_pair[0].hex(), 'hash': old_pair[1].hex()})
+            self.assertEqual(new._use_old[CTX], {slot})
+            # it signs with the old seed until the swap
+            self.assertTrue(rec.contact(new.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+        finally:
+            self.seeds[slot - 1], self.cur[slot - 1] = K.bip39_seed(fixed_words(slot - 1)), fixed_words(slot - 1)
+
     def test_an_old_seed_that_does_not_match_either_sets_the_slot_aside(self):
         h = self.make_account()
         rec = self.rec

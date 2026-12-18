@@ -56,6 +56,10 @@ software (tests only).  Chain position and (software) generation are kept in --h
                                         summary: each one still lacking the swap, by name, and whether the old seed
                                         can be removed on the device
   recognizers                           the list: where this holder signed up (kept in --home with the state)
+  find CONTEXT [--account HEX]          a new computer: ask the server (--url) for the accounts that hold this
+                                        holder's keys, and keep the one that is this holder's (same number of seeds
+                                        and threshold, every slot from a current or an old seed); with several, or
+                                        a slot not known, it lists them and --account takes one
 
 Several seeds: a device that holds them needs no option here.  In software, for tests only: --software-seed
 MNEMONIC once per seed, in slot order, 1 to 15, and --threshold m (default a majority).  Every owner action is then signed by m of them, and
@@ -175,7 +179,7 @@ def everyday_record(wallet: int, generation: int, cc: bytes, k: bytes) -> dict:
     return secret_everyday_record(wallet, generation, [(cc, k)])
 
 
-PROTOCOL_COMMANDS = ('signup', 'signin', 'contact', 'chain', 'signin-chain', 'swap', 'swap-all', 'recognizers')
+PROTOCOL_COMMANDS = ('signup', 'signin', 'contact', 'chain', 'signin-chain', 'swap', 'swap-all', 'recognizers', 'find')
 LOCAL_COMMANDS = ('swap-all', 'recognizers')      # no --url: they use the list of recognizers
 
 
@@ -195,6 +199,23 @@ def swap_at(holder, client, context: str, slot: int, target: int) -> bool:
     if not reply.get('ok'):
         holder.generation, holder.chains = before
     return bool(reply.get('ok'))
+
+
+def find_account(holder, client, info, context: str, account: str = None) -> dict:
+    """Ask a recognizer which accounts hold this holder's keys (`find`), with each current key and then, if that
+    finds nothing, each old key; then keep the one account that is this holder's (Holder.adopt)."""
+    found = {}
+    for old in (False, True):
+        for key in holder.find_keys(context, old):
+            reply = client.post('find', {'curve': key.hex()})
+            if not reply.get('ok') or not isinstance(reply.get('accounts'), list):
+                raise HolderError(f'the recognizer refused: {reply.get("error")}')
+            for c in reply['accounts']:
+                if isinstance(c, dict):
+                    found.setdefault(c.get('account'), c)
+        if found:
+            break
+    return holder.adopt(info, context, list(found.values()), account)
 
 
 def print_swap_summary(holder, slot: int, lacking: dict):
@@ -317,6 +338,13 @@ def run_protocol(a, home: Home, store) -> int:
             return 1 if lacking else 0
         client = Client(a.url)
         info = client.info()
+        if a.cmd == 'find':
+            rec = find_account(holder, client, info, a.context, a.account)
+            rec['url'] = a.url
+            save()
+            print(f'found account {rec["account"]}: {len(rec["keys"])} seeds, {rec["threshold"]} needed, '
+                  f'generation {rec["generation"]}, swap sequence {rec["swap_sequence"]}')
+            return 0
         if a.cmd == 'signup':
             req, body = 'signup', holder.signup(info, a.context)
         elif a.cmd == 'signin':
@@ -400,6 +428,10 @@ def main(argv=None):
     s.add_argument('slot', type=int)
     sub.add_parser('swap-all').add_argument('slot', type=int)
     sub.add_parser('recognizers')
+    s = sub.add_parser('find')
+    s.add_argument('context')
+    s.add_argument('--account', metavar='HEX', help='take this account when several (or none matching every slot) '
+                                                    'are found')
     sub.add_parser('address').add_argument('context')
     s = sub.add_parser('sign-everyday')
     s.add_argument('context')

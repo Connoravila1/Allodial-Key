@@ -26,7 +26,7 @@ REPLACE_STEP = 16               # replace: greater than the stored generation, a
 COUNTER_STEP = 1024             # contact sequence and chain series: greater than stored, at most this much more
 DEVICE_SEQUENCE_MAX = 2**20     # the most the device signs for a sequence or a series
 STATEMENT_STARTS = ('sign up', 'sign in', 'contact', 'chain', 'swap')
-REQUESTS = ('signup', 'signin', 'replace', 'contact', 'chain', 'swap', 'signin-chain')
+REQUESTS = ('signup', 'signin', 'replace', 'contact', 'chain', 'swap', 'signin-chain', 'find')
 SWAP_STEP = COUNTER_STEP        # swap: sequence greater than the stored swap sequence, at most this much more
 
 

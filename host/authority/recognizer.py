@@ -299,6 +299,25 @@ class Recognizer:
         self._save()
         return {'ok': True, 'position': ch['position']}
 
+    def find(self, body):
+        return self._run('find', self._find, body)
+
+    def _find(self, body):
+        """Every account that holds this curve key in a slot now: its public record, for a holder whose computer
+        is gone (docs/PROTOCOL.md section 5).  No signature is asked: the key is public.  The contact address and
+        the signatures are left out."""
+        curve = P.hex_field(body.get('curve'), 32, 'curve key').hex()
+        found = []
+        for account, a in self.accounts.items():
+            if any(k['curve'] == curve for k in a['keys']):
+                ch = a['chain']
+                found.append({'account': account, 'threshold': a['threshold'], 'keys': [dict(k) for k in a['keys']],
+                              'generation': a['generation'], 'everyday': a['everyday'], 'sequence': a['sequence'],
+                              'swap_sequence': a['swap_sequence'],
+                              'chain': ch and {'generation': ch['generation'], 'series': ch['series'],
+                                               'position': ch['position']}})
+        return {'ok': True, 'accounts': found}
+
     def handle(self, name: str, body):
         """Dispatch by request name (the transport's path)."""
         if name == 'signin-chain':
