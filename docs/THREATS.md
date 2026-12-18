@@ -126,17 +126,38 @@ Each line: what the attacker gets, and whether the signer's bar holds.
 
 - Forgotten PIN or lost signer: restore the seed onto a signer; every key
   comes back the same.  Reconnect your computers.
-- Lost seed with a working signer: no backup, and moving accounts to a new
-  seed is not defined yet (account handover, open).
-- Lost seed and signer: nothing comes back, as in Bitcoin.
+- Lost seed words with a working signer: with a set that has a seed to spare
+  (2-of-3, say), the signer replaces the seed and the others sign the swap at
+  each site.  With one seed, or a set where every seed must sign, there is no
+  way yet: the old seed has to sign its own swap, and the signer cannot hold
+  the old and the new one together.  It refuses the replacement.
+- **Open: a second replacement too soon.**  The signer wipes a replaced seed
+  at once and does not know which sites have had the swap.  In a 2-of-3,
+  replacing a second seed before every site has the first swap locks the
+  owner out of the sites that are behind.  Keeping the old seed until the
+  swaps are done, as one keeps an old Bitcoin wallet until it is empty, would
+  fix both this and the case above.
+- Lost seed and signer: with one seed nothing comes back, as in Bitcoin.  With
+  a set, the papers that are left restore it if they reach the threshold.
+
+## 7a. A stolen seed
+
+- One seed: the thief has everything, and it is a race, as in Bitcoin.
+- A set, fewer stolen than the threshold (one of a 2-of-3): no owner action,
+  and no sign-in, since the everyday key is made from every seed.  They do
+  learn that seed's public key at every site, so they can tell which accounts
+  are the owner's.
+- A site where the swap has not been done yet still counts the stolen seed,
+  which stays short of the threshold there until more are stolen.
+- The signer holds the whole set behind one PIN.  Whoever breaks the signer
+  open gets every seed.
 
 ## 8. Builds
 
 - Debug builds (`CONFIG_DEBUG_MODE`) take `debug_set_mnemonic`,
   `debug_clean_reset` and, with `CONFIG_DEBUG_UNATTENDED_CI`, approve every
-  request by themselves.  The LilyGO currently runs such a build
-  (`builds/tdisplay-autotrace`).  It is a test board and must never hold a
-  real seed; real use needs a release build with debug mode off.  Release
+  request by themselves.  The LilyGO runs debug builds.  It
+  is a test board and must never hold a real seed; real use needs a release build with debug mode off.  Release
   configs for both boards are tracked now, and a debug build says "DEBUG
   BUILD" on its home screen.
 

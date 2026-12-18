@@ -6,7 +6,8 @@ online accounts.
 The model is simple. A seed is generated on the device and backed up as
 words. The device assumes everything around it is compromised, and it shows in
 words exactly what it is about to sign. One seed stands behind any number of
-keys, each with its own level of privilege.
+keys, each with its own level of privilege. Several seeds can share the job, the
+way Bitcoin multisig does it.
 
 Bitcoin uses that model to guard coins. Allodial Key uses it to guard identity
 and recovery, the two jobs email does for almost every account today.
@@ -71,6 +72,9 @@ A few other things worth knowing.
 
 - Every site sees a different key, so sites can't link accounts to each other.
   The seed words restore all of them.
+- One seed is enough to start. A set of up to 15 works too, with any threshold,
+  such as 2 of 3. Then one stolen seed signs nothing and one lost seed can be
+  swapped out. All of them sit on one device for now.
 - Sites store public keys only. A breach leaks nothing anyone could sign in
   with.
 - There's no PIN server. The device's PIN works together with a secret held

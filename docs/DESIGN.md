@@ -115,7 +115,7 @@ shows the name before using any key under it, so the name is what you approve.
 
 | Holder | Holds | Can | Cannot |
 |---|---|---|---|
-| Device | seed (behind PIN) | everything; owner signatures (curve and hash-based); issue everyday branches; replace everyday keys | — |
+| Device | one seed or several (behind one PIN) | everything; owner signatures (curve and hash-based); issue everyday branches; replace everyday keys | — |
 | Computer | the watch-only key; an everyday branch, if given one | make owner keys for any context; sign day to day as the everyday key | owner signatures; replace keys |
 | Anything else | the watch-only key, or one context's everyday key | recognise your owner keys; or act for that one context | sign anywhere else |
 
@@ -148,13 +148,13 @@ side trusts in the end.
 | Computer (everyday generation g) | The thief can sign as your everyday key until it is replaced. | The device signs, with each context's owner key, "the everyday key for this context is now the one from generation g+1" (`authority_replace`). |
 | Device | Nothing, if the PIN holds. | New device, same seed. |
 | Seed (one-seed setup) | Everything. | None, as with a stolen Bitcoin seed. |
-| One seed of a 2-of-3 set (planned) | Nothing alone. | The other two swap it out; see below. |
+| One seed of a 2-of-3 set | Nothing alone. | The other two swap it out; see below. |
 
 The replacement: `TH("authority/v0/replace", len(context) || context ||
 be32(g) || new everyday key)`, signed by the owner key.  The device derives
 the new everyday key itself, so a host cannot slip in a key of its own.
 
-### Every Bitcoin arrangement (planned, 17 December 2026)
+### Every Bitcoin arrangement
 
 Bitcoin has no fix once a lone seed leaks: whoever moves the coins first
 keeps them.  What it has instead is a set of arrangements that make one
@@ -166,21 +166,22 @@ general form is a key set of `n` seeds, 1 to 15, with a threshold `m`
 | Bitcoin | Here | State |
 |---|---|---|
 | One seed | 1 of 1 | built |
-| One seed plus a BIP39 passphrase | the same, the passphrase part of the seed | Jade's passphrase support is still in the firmware; whether it reaches these keys is to be checked |
+| One seed plus a BIP39 passphrase | the same, the passphrase part of the seed | built for one seed; in a set only the first seed can have one so far, where Bitcoin lets every key have its own |
 | SLIP-39 shares, Seed XOR | backup formats for any one seed; the recognizer cannot tell | planned, device only |
-| Multisig, m of n, up to 15 | the key set's threshold | in progress |
+| Multisig, m of n, up to 15 | the key set's threshold | built, with all the seeds on one device |
 | Each key on its own device | several devices sign one statement, the computer collecting signatures | planned, needs registration (below) |
 | Collaborative custody (a company or a friend holds one key) | one slot held by them | follows from several devices; a choice, never required (the rule at the top of this document) |
 | Timelocked recovery (Liana), decaying multisig, inheritance | recovery keys that count once the account has gone a set time with no owner action | planned, sketched below |
 | Vaults (BIP345, proposed, not active) | key changes wait a set time and can be cancelled | planned, sketched below |
 
-Two papers and a third seed held only by the device is also on offer, though
+Two papers and a third seed held only by the device is also built, though
 Bitcoin does not usually do it: the device makes the third seed and never
 shows it.  A lost device leaves the two papers, which restore onto a new
 device, make a fresh third seed and swap it in everywhere.  Losing the device
 and a paper together leaves one seed, and owner actions are over.  Bitcoin
 avoids keys without a backup; here the third is replaceable as long as two
-papers survive.
+papers survive.  The device refuses any set whose written-down seeds could not
+reach the threshold without it.
 
 **What a key set does.**  At sign-up the recognizer stores one owner key
 pair per seed, curve and hash-based, and the threshold.  Every owner action
@@ -218,7 +219,23 @@ Papers kept together are one seed.
 
 Cost.  Each extra signer adds a dual signature, about 9.5 KB of hash-based
 signature and the device time to make it, and sign-up makes one hash-based
-key per seed.  To be measured on the LilyGO.
+key per seed.  On the LilyGO over USB, in the self-approving test build and
+with its short pause on every screen (18 December 2026, one run each):
+
+| Set | Sign-up | Owner action |
+|---|---|---|
+| one seed | 4.7 s | 3.5 s |
+| 2 of 2 | 8.3 s | 6.4 s |
+| 2 of 3 | 8.8 s | 6.5 s |
+| 3 of 5 | 12.5 s | 9.1 s |
+| 8 of 15 | 31.0 s | 22.5 s |
+
+**Replacing a seed on the device** wipes the old one.  So a seed can only be
+replaced when the others reach the threshold without it: the device refuses
+for one seed and for a set where every seed must sign.  Finish the swap at
+every recognizer before replacing a second seed, or those still behind may
+have too few seeds they know.  Keeping the old seed until the swaps are done
+would lift both limits, and is the next step here.
 
 Considered and set aside: committing at sign-up to a fingerprint of the next
 owner key (pre-rotation, as in KERI).  It leaves the thief a window, and a
@@ -230,39 +247,45 @@ hash-based keys have no public derivation.
 
 | Request | Shows | Returns |
 |---|---|---|
-| `authority_get_watchonly {wallet}` | "Share the watch-only key of wallet #w?" | chain code and public key of `m/P'/w'/0'` |
-| `authority_get_everyday {wallet, generation}` | "Give this computer the everyday key...", "It can sign as you until the key is replaced." | chain code and private key of `m/P'/w'/1'/g'` |
-| `authority_get_pubkey {wallet, context}` | the context | owner key pair |
+| `authority_get_keyset {}` | nothing; it needs an unlocked device and uses no key | number of seeds, threshold, which are on the device only |
+| `authority_get_watchonly {wallet, slot}` | "Share the watch-only key of wallet #w?" | chain code and public key of `m/P'/w'/0'` from that seed |
+| `authority_get_everyday {wallet, generation}` | "Give this computer the everyday key...", "It can sign as you until the key is replaced." | chain code and private key of `m/P'/w'/1'/g'`, one for each seed |
+| `authority_get_pubkey {wallet, context, slot}` | the context | that seed's owner key pair |
 | `authority_sign {wallet, context, message, ae_host_commitment}` | context, full message on as many pages as needed, ID | commitments, then both signatures |
 | `authority_replace {wallet, context, generation, ae_host_commitment}` | context, generation, ID | new everyday key, commitments, then both signatures |
-| `authority_signup {wallet, context, generation, challenge, ae_host_commitment}` | "Create an account at" the context, "Everyday key generation #g", the challenge, ID | the everyday key and hash-based owner key it used, commitments, then both signatures |
+| `authority_signup {wallet, context, generation, challenge, ae_host_commitment}` | "Create an account at" the context, "Everyday key generation #g", the challenge, ID | every seed's owner key pair, the threshold, the key set, the everyday key, commitments, then the signatures |
 | `authority_chain {wallet, context, generation, series, length, ae_host_commitment}` | "Register a sign-in chain at" the context, series, length, generation, ID | the anchor it computed, commitments, then both signatures |
 | `authority_contact {wallet, context, address, sequence, ae_host_commitment}` | "Set contact address at" the context, the address, "Sequence #n" (or "Remove contact address"), ID | commitments, then both signatures |
+| `authority_swap {wallet, context, slot, sequence, ae_host_commitment}` | "Replace seed #i at" the context, "Sequence #n", ID | the new owner key pair, commitments, then both signatures |
+
+With several seeds, each request that signs also takes `signers`, the slots
+that sign: exactly as many as the threshold, the first ones if left out.  The
+screen says how many of how many sign and which.  Each signer makes both
+signatures and has its own anti-exfil exchange, so the request carries a list
+of commitments and `authority_signature` a list of entropies.  With one signer
+the messages are as in the table.
 
 - Messages: 1 to 512 printable ASCII characters, no space at either end, no
   two together; signed hash `TH("authority/v0/message", len(context) ||
   context || message)`.
 - **The device builds the statements that name keys.**  A sign-up statement
-  names the account's everyday key and hash-based owner key, and a chain
-  statement names an anchor.  `authority_signup` and `authority_chain` derive
-  those themselves (the everyday key for the generation and context, the hash
-  key, the chain from the everyday key as docs/PROTOCOL.md section 6 gives it),
+  names the account's key set and everyday key, a swap names the new seed's
+  owner key pair, and a chain statement names an anchor.  `authority_signup`,
+  `authority_swap` and `authority_chain` derive those themselves (the everyday
+  key for the generation and context, the owner keys, the chain from the everyday key as docs/PROTOCOL.md section 6 gives it),
   compose the statement the recognizer expects and sign it; `authority_contact`
   composes the contact statement from an address and a number.  The host
   cannot put a key of its own in any of them.  `authority_sign` refuses any
-  message that begins with `sign up `, `sign in `, `contact ` or `chain ` (or is
-  one of those words), which closes the free-text way round.  The host
+  message that begins with `sign up `, `sign in `, `contact `, `chain ` or `swap ` (or
+  is one of those words), which closes the free-text way round.  The host
   rebuilds each statement from what the device reports and checks it hashes to
   what was signed.
 - **Counters stay low.**  The device signs no generation above 1023 (also for
   `authority_get_everyday` and `authority_replace`) and no sequence or series
   above 2^20, so none can be pushed to a ceiling.  It shows each in words
   ("generation #g", "Sequence #n", "Series #s").  A chain is at most 10,000
-  steps; the anchor is 10,000 SHA-256 hashes of two blocks each, which the
-  emulator does in a few milliseconds.  It has not been timed on the board
-  (nothing was flashed for this change): the hash-based signature, which
-  does a few times as many hashes, takes 0.79 s there on two cores, so the
-  anchor is an estimate of about a second or less on one.
+  steps; on the LilyGO the longest adds about a third of a second to the
+  request.
 - The device chooses every line break and never breaks next to a space, so
   every space is visible; text it cannot show that way is refused.
 - Anti-exfil (Connor's standard, BIP340 part) on every owner signature, so a

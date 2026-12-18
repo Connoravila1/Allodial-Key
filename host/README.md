@@ -15,7 +15,7 @@ Python 3.10+, standard library only.  The design is in
 | `authority/device.py` | serial/BLE/TCP client; checks every key and both signatures, runs the anti-exfil exchange |
 | `authority/protocol.py` | the recognizer protocol's statements, challenge format and hash chain ([../docs/PROTOCOL.md](../docs/PROTOCOL.md)) |
 | `authority/recognizer.py` | the reference recognizer: verifies everything, stores public data only, optional JSON store |
-| `authority/holder.py` | the holder's side: `SoftwareHolder` (seed, tests only) and `DeviceHolder` (owner actions on the device) |
+| `authority/holder.py` | the holder's side: `SoftwareHolder` (seeds, tests only) and `DeviceHolder` (owner actions on the device), each with one seed or a set, and the public record of each recognizer signed up at |
 | `authority/secret_store.py` | where the computer keeps its secrets: the OS login keyring (Secret Service over a minimal D-Bus client) or files |
 | `authority/server.py` | the reference site: the protocol over HTTP on 127.0.0.1, plus a small client |
 | `authority/bip39-english.txt` | the BIP39 English word list (same bytes as libwally's, hash checked on load) |
@@ -80,7 +80,16 @@ $C signin-chain shop.example
 $C replace shop.example 1                      # with --url: replace the everyday key on the server
 ```
 
-The chain position and, for a software holder, the generation are kept in `--home`.
+The chain position and, for a software holder, the generation are kept in `--home`, with the list of recognizers signed up at.
+
+With a set of seeds (2 of 3, say) the commands are the same; a device that holds a set needs no option.  In software, give
+`--software-seed` once per seed in slot order, and `--threshold`.  After a seed is replaced:
+
+```
+$C recognizers                                 # where this holder signed up
+$C swap shop.example 2                         # tell one recognizer about the new seed in slot 2, then replace the everyday key
+python3 -m authority.cli --device ... swap-all 2   # the same at every recognizer in the list (no --url)
+```
 
 ## Bluetooth LE (Linux)
 
@@ -114,6 +123,10 @@ python3 -m unittest tests.test_message    # C and Python agree on rules and ever
 DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device   # end to end: libjade, QEMU or hardware
 DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device_statements   # the device builds sign-up, chain and contact statements; free text is refused
 ```
+
+`tests.test_device_keyset` covers sets of seeds on any debug build, a board included.  `tests.test_device_setup_ui` drives
+the device's own setup, restore and replace screens, on an emulator built with `libjade/make_libjade.sh Debug --camera
+--no-ci --display v1`; how to run it is at the top of the file.
 
 The device tests need a debug build: they load the public test mnemonic
 (`abandon ... about`).  Never put a real seed on a debug build: its debug
