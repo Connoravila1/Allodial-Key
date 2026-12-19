@@ -249,11 +249,14 @@ of which recognizers have had the swap; the computer's list does.
   way is rebuilt by restoring the old set and replacing again, choosing to
   enter the new seed's words.
 
+The worst case, 15 seeds and 15 old ones, fits the LilyGO's 16 KB of storage
+and took a dozen rewrites in a row (18 December 2026).
+
 **A passphrase for each seed**, as Bitcoin allows for each key of a multisig.
 At setup, restore and replacement each seed that has words can have none, one
 the device asks for at every unlock and never stores, or one that stays on the
-device.  The first choice protects nothing, the second protects both the paper
-and a device broken open, the third only the paper.  As in BIP39 any passphrase
+device.  Asking every time protects both the paper and a device broken open;
+keeping it protects only the paper.  As in BIP39 any passphrase
 gives some valid seed, so a mistyped one is not reported: its keys match
 nothing, which the computer notices before anything is signed.  An old seed
 keeps the arrangement it had.

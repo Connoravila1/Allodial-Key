@@ -91,6 +91,16 @@ $C swap shop.example 2                         # tell one recognizer about the n
 python3 -m authority.cli --device ... swap-all 2   # the same at every recognizer in the list (no --url)
 ```
 
+`swap-all` ends by naming every recognizer that still lacks the swap.  Until that list is empty, keep the old seed on
+the device; `Remove old seed` in its Options drops it.  One seed, or a set where every seed must sign, is replaced the
+same way: the old seed signs the swap.
+
+On a new computer, after `unlock` and `everyday`, the account is found from the keys the device holds:
+
+```
+$C find shop.example                           # with --url; --account takes one by id when the choice is not clear
+```
+
 ## Bluetooth LE (Linux)
 
 Pair once with BlueZ, then use `--device ble:ADDR[/random|/public]`.
@@ -126,7 +136,8 @@ DEVICE=tcp:localhost:30121 python3 -m unittest tests.test_device_statements   # 
 
 `tests.test_device_keyset` covers sets of seeds on any debug build, a board included.  `tests.test_device_setup_ui` drives
 the device's own setup, restore and replace screens, on an emulator built with `libjade/make_libjade.sh Debug --camera
---no-ci --display v1`; how to run it is at the top of the file.
+--no-ci --display v1`; how to run it is at the top of the file.  `tests.test_device_storage` (emulator only) loads a
+wallet stored by an earlier version.
 
 The device tests need a debug build: they load the public test mnemonic
 (`abandon ... about`).  Never put a real seed on a debug build: its debug
