@@ -76,26 +76,70 @@ WARN_UNUSED_RESULT bool keychain_reencrypt(
     const uint8_t* curr_aeskey, size_t curr_aeslen, const uint8_t* new_aeskey, size_t new_aeslen);
 
 // The key set (docs/DESIGN.md): n seeds in slots 1 to n and a threshold m, 1 <= m <= n <= 15.  Slot 1 is
-// the keychain above (and keeps its passphrase, if any); slots 2 and up are plain BIP39 seeds, kept in a
-// second encrypted blob under the same key, so the one PIN (and the holders' wrapped wallet key) opens all.
-// Without that blob the device holds one seed, as it always has.  'device_only' is a bit per slot (bit i is
-// slot i + 1): set when the person did not write that seed down.
+// the keychain above (and keeps its passphrase, if any); slots 2 and up are BIP39 seeds, kept in a second
+// encrypted blob under the same key, so the one PIN (and the holders' wrapped wallet key) opens all.
+// Each slot may also hold an old seed beside its current one: the seed a replacement retired, kept until its
+// holder removes it, which signs owner actions only.  Without that blob (one seed, no old seed) the device
+// holds one seed, as it always has.  'device_only' is a bit per slot (bit i is slot i + 1): set when the
+// person did not write that seed down.
 #define KEYCHAIN_SLOTS_MAX 15
 #define KEYCHAIN_SLOT_SEED_LEN BIP32_ENTROPY_LEN_512
+#define KEYCHAIN_ENTROPY_MAX 32
+
+// One seed of a slot as the device holds it.  'seed' is the 64-byte BIP39 seed (with the passphrase, if one was
+// given), or with 'master' the BIP32 master key (private key || chain code) of an old slot 1.  With
+// 'entropy_len' the words' entropy is what is stored, and with 'ask' as well the passphrase is asked at every
+// unlock (until then 'ready' is false); otherwise the 64 bytes are stored.
+typedef struct {
+    uint8_t seed[KEYCHAIN_SLOT_SEED_LEN];
+    uint8_t entropy[KEYCHAIN_ENTROPY_MAX];
+    uint8_t entropy_len;
+    bool ask;
+    bool master;
+    bool ready;
+    bool present;
+} keychain_seed_t;
+
 uint8_t keychain_slot_count(void); // n, 1 if none set
 uint8_t keychain_threshold(void); // m
 bool keychain_slot_device_only(uint8_t slot);
-// Slots 2 to n from 'seeds' ('extra' = n - 1 of them); slot 1 is the current keychain.  Memory only until
-// keychain_store_slots.  False (nothing changed) if the counts are out of range or two slots hold one key.
+bool keychain_slot_has_old(uint8_t slot); // an old seed beside the slot's current one
+bool keychain_has_old(void); // some slot has one
+// Slots 2 to n from 'seeds' ('extra' = n - 1 of them, 'seed' derived); slot 1 is the current keychain.  Any old
+// seeds are dropped.  Memory only until keychain_store_slots.  False (nothing changed) if the counts are out of
+// range or two slots hold one key.
 WARN_UNUSED_RESULT bool keychain_set_slots(
-    uint8_t threshold, uint16_t device_only, const uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint8_t extra);
-// Slots 2 to n (n - 1 seeds) and the device-only flags, copied out for a replacement; caller has pushed 'seeds'
-void keychain_slots_export(uint8_t seeds[][KEYCHAIN_SLOT_SEED_LEN], uint16_t* device_only);
-// The BIP32 master key of a slot (1 to n); caller has pushed 'out'
-WARN_UNUSED_RESULT bool keychain_slot_master(uint8_t slot, struct ext_key* out);
-// Persist the key set under 'aeskey' (with the wallet key, the same one keychain_store used); with a
-// single seed this removes the second blob
+    uint8_t threshold, uint16_t device_only, const keychain_seed_t* seeds, uint8_t extra);
+// An old seed for a slot with none (memory only, as above)
+WARN_UNUSED_RESULT bool keychain_set_old(uint8_t slot, const keychain_seed_t* seed);
+// The BIP32 master key of the current (or old) seed of a slot (1 to n); caller has pushed 'out'
+WARN_UNUSED_RESULT bool keychain_slot_master(uint8_t slot, bool old, struct ext_key* out);
+// Persist the key set under 'aeskey' (with the wallet key, the same one keychain_store used); with one seed
+// and no old seed this removes the second blob
 WARN_UNUSED_RESULT bool keychain_store_slots(const uint8_t* aeskey, size_t aeslen);
+
+// Replace the seed of slot 2 to n by 'seed' (derived, with its entropy if it is asked for): the current one
+// becomes the slot's old seed, which must have none.  Stored under 'aeskey'; on any failure memory and storage
+// are as they were.  'device_only' says whether the new seed is kept on the device only.
+WARN_UNUSED_RESULT bool keychain_replace_slot(
+    uint8_t slot, const keychain_seed_t* seed, bool device_only, const uint8_t* aeskey, size_t aeslen);
+// Replace slot 1 with 'keydata' (the new seed's master key).  The current seed becomes the old one, from the
+// stored blob read under 'aeskey' with no PIN attempt counted.  With 'mnemonic' the new seed is stored as its
+// words' entropy, with the passphrase setting 'freq' (never: none, always: asked); without it the keychain
+// itself is stored (passphrase kept on the device).  The old seed is stored before the keychain is, so that
+// no interruption loses it.  On any failure memory and storage are as they were.
+WARN_UNUSED_RESULT bool keychain_replace_first(const keychain_t* keydata, const char* mnemonic, passphrase_freq_t freq,
+    bool device_only, uint8_t userdata, const uint8_t* aeskey, size_t aeslen);
+// Drop the old seed of a slot, from memory and storage
+WARN_UNUSED_RESULT bool keychain_remove_old(uint8_t slot, const uint8_t* aeskey, size_t aeslen);
+
+// Seeds waiting for their passphrase after an unlock: slots 2 to n in order, then the old seeds.  Slot 1's
+// own passphrase is the keychain's (keychain_requires_passphrase).
+bool keychain_passphrase_wanted(uint8_t* slot, bool* old);
+typedef enum { KEYCHAIN_SEED_OK, KEYCHAIN_SEED_FAILED, KEYCHAIN_SEED_SAME } keychain_seed_result_t;
+// Derive that seed with the passphrase.  KEYCHAIN_SEED_SAME: it came out as another current seed, and
+// it stays waiting (ask again).  As in BIP39 any other passphrase gives some valid seed.
+keychain_seed_result_t keychain_slot_passphrase(uint8_t slot, bool old, const char* passphrase);
 
 // The wallet key K: a random 32-byte key the keychain is stored under (see holder.c).
 // Each holder keeps K wrapped (AES and hmac, as the keychain blob) under its own key.

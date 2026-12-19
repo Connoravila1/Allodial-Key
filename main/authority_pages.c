@@ -159,23 +159,44 @@ static void emit_wallet(walk_t* w, const char* title, const uint32_t wallet)
     }
 }
 
-// "m of n seeds sign:" and which, five to a line: "1 3", "1 2 3 4 5\n6 7".  Only with more than one seed.
+// "m of n seeds sign:" and which, five to a line: "1 3", "1 2 3 4 5\n6 7".  Only with more than one seed.  Then,
+// if any signer is an old seed, its own page naming them (also for one seed), so that nobody accepts an old
+// seed's signature as a current one: "Signed with the old seeds of slots:" and the slots, five to a line.
 static void emit_signers(walk_t* w, const char* title, const auth_request_t* r)
 {
-    if (r->slots < 2) {
-        return;
-    }
     char body[AUTH_PAGE_BODY_MAX + 1];
-    int len = snprintf(body, sizeof(body), "%u of %u seeds sign:", (unsigned)r->threshold, (unsigned)r->slots);
-    for (size_t i = 0; i < r->signer_count && len > 0 && (size_t)len < sizeof(body); ++i) {
-        len += snprintf(body + len, sizeof(body) - (size_t)len, "%s%u", i % 5 == 0 ? "\n" : " ", (unsigned)r->signers[i]);
+    if (r->slots >= 2) {
+        int len = snprintf(body, sizeof(body), "%u of %u seeds sign:", (unsigned)r->threshold, (unsigned)r->slots);
+        for (size_t i = 0; i < r->signer_count && len > 0 && (size_t)len < sizeof(body); ++i) {
+            len += snprintf(body + len, sizeof(body) - (size_t)len, "%s%u", i % 5 == 0 ? "\n" : " ", (unsigned)r->signers[i]);
+        }
+        if (len <= 0 || (size_t)len >= sizeof(body)) {
+            w->overflow = true;
+            put_page(w, title, "", 0);
+            return;
+        }
+        put_page(w, title, body, (size_t)len);
     }
-    if (len <= 0 || (size_t)len >= sizeof(body)) {
-        w->overflow = true;
-        put_page(w, title, "", 0);
-        return;
+    if (r->old) {
+        size_t count = 0;
+        for (size_t i = 0; i < AUTH_SLOTS_MAX; ++i) {
+            count += (r->old >> i) & 1;
+        }
+        int len = snprintf(body, sizeof(body), "Signed with the\nold seed%s of slot%s:", count > 1 ? "s" : "",
+            count > 1 ? "s" : "");
+        size_t shown = 0;
+        for (size_t i = 0; i < AUTH_SLOTS_MAX && len > 0 && (size_t)len < sizeof(body); ++i) {
+            if ((r->old >> i) & 1) {
+                len += snprintf(body + len, sizeof(body) - (size_t)len, "%s%u", shown++ % 5 == 0 ? "\n" : " ", (unsigned)(i + 1));
+            }
+        }
+        if (len <= 0 || (size_t)len >= sizeof(body)) {
+            w->overflow = true;
+            put_page(w, "Old Seed", "", 0);
+            return;
+        }
+        put_page(w, "Old Seed", body, (size_t)len);
     }
-    put_page(w, title, body, (size_t)len);
 }
 
 static void walk(walk_t* w, const auth_request_t* r)
@@ -188,7 +209,13 @@ static void walk(walk_t* w, const auth_request_t* r)
     case AUTH_REQ_SHARE_KEY:
         emit_value(w, "Share Key", "Share key for", r->context, r->context_len);
         emit_wallet(w, "Share Key", r->wallet);
-        if (r->slots > 1) {
+        if (r->old) {
+            if (r->slots > 1) {
+                emit(w, "Share Key", "Key of the old\nseed #%u of %u", (unsigned)r->slot, (unsigned)r->slots);
+            } else {
+                emit(w, "Share Key", "Key of the old\nseed");
+            }
+        } else if (r->slots > 1) {
             emit(w, "Share Key", "Key of seed #%u\nof %u", (unsigned)r->slot, (unsigned)r->slots);
         }
         emit(w, "Confirm", "Share this key?");
@@ -278,11 +305,12 @@ static void walk(walk_t* w, const auth_request_t* r)
 static bool signers_ok(const auth_request_t* r)
 {
     if (r->slots < 2) {
-        return true;
+        return r->old <= 1; // one seed: its old seed may sign
     }
     if (r->slots > AUTH_SLOTS_MAX || r->threshold < 1 || r->threshold > r->slots || r->signer_count != r->threshold) {
         return false;
     }
+    uint16_t signing = 0;
     for (size_t i = 0; i < r->signer_count; ++i) {
         if (r->signers[i] < 1 || r->signers[i] > r->slots) {
             return false;
@@ -292,8 +320,9 @@ static bool signers_ok(const auth_request_t* r)
                 return false;
             }
         }
+        signing |= (uint16_t)(1u << (r->signers[i] - 1));
     }
-    return true;
+    return (r->old & ~signing) == 0; // only a signer can be an old seed
 }
 
 static bool request_ok(const auth_request_t* r)
@@ -304,11 +333,15 @@ static bool request_ok(const auth_request_t* r)
     switch (r->kind) {
     case AUTH_REQ_SIGN:
     case AUTH_REQ_REPLACE:
-    case AUTH_REQ_SIGNUP:
     case AUTH_REQ_CHAIN:
     case AUTH_REQ_CONTACT:
     case AUTH_REQ_SWAP:
         if (!signers_ok(r)) {
+            return false;
+        }
+        break;
+    case AUTH_REQ_SIGNUP:
+        if (r->old || !signers_ok(r)) { // the sign-up key set is the current seeds
             return false;
         }
         break;
@@ -317,8 +350,15 @@ static bool request_ok(const auth_request_t* r)
         if (r->slots > 1 && (r->slot < 1 || r->slot > r->slots)) {
             return false;
         }
+        // only the owner key can be an old seed's: the one bit is the slot's
+        if (r->kind == AUTH_REQ_WATCHONLY ? r->old != 0 : (r->old && (r->slot < 1 || r->old != (1u << (r->slot - 1))))) {
+            return false;
+        }
         break;
     default:
+        if (r->old) {
+            return false;
+        }
         break;
     }
     switch (r->kind) {

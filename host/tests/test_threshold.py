@@ -10,6 +10,7 @@ import copy
 import hashlib
 import io
 import itertools
+import json
 import os
 import tempfile
 import threading
@@ -330,6 +331,193 @@ class Threshold(Base):
                     self.assertEqual(a['swap_sequence'], 1)
                     self.assertEqual(a['keys'][0], {'curve': body['curve'], 'hash': body['hash']})
                     self.assertEqual(self.rec.accounts.keys(), {self.account})      # the account keeps its name
+
+    def test_a_retired_seed_signs_every_owner_action_until_the_swap(self):
+        """The replaced seed (kept for the purpose) signs for its slot at a recognizer that has not had the swap:
+        the same for every owner action, and the swap itself prefers the seeds that are not retired."""
+        for n, m in CASES:
+            with self.subTest(n=n, m=m):
+                rec, h = self.make(n, m)
+                h.set_seed(1, new_seed(), keep_old=True)
+                self.assertEqual(h._signers(CTX), list(range(1, m + 1)))      # slot 1 still counts
+                self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'a@example.org', 1))['ok'])
+                self.assertTrue(rec.chain(h.register_chain(rec.info(), CTX, 1, 5))['ok'])
+                self.assertTrue(rec.replace(h.replace(rec.info(), CTX, 1))['ok'])
+                body = h.swap(rec.info(), CTX, 1)
+                signers = [x['slot'] for x in body['sigs']]
+                self.assertEqual(signers, list(range(2, m + 2)) if n > m else list(range(1, m + 1)))
+                self.assertTrue(rec.swap(body)['ok'])
+                h.swap_applied(CTX, body)
+                # the swap is in: the current seed signs, and the retired one is no longer used
+                self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'b@example.org', 2))['ok'])
+                self.assertIsNot(h._seed_to_sign(CTX, 1), h.retired[1])
+
+    # -- find the account (PROTOCOL.md section 5) -------------------------------------------------------------------
+
+    def find_reply(self, key, rec=None):
+        return (rec or self.rec).find({'curve': key.hex()})
+
+    def test_find_returns_the_public_record_and_nothing_more(self):
+        for n, m in CASES:
+            with self.subTest(n=n, m=m):
+                rec, h = self.make(n, m)
+                self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+                self.assertTrue(rec.chain(h.register_chain(rec.info(), CTX, 4, 9))['ok'])
+                r = self.find_reply(h._slot_keys(CTX, n)[0])
+                self.assertTrue(r['ok'])
+                (found,) = r['accounts']
+                a = self.acct()
+                self.assertEqual(found, {'account': self.account, 'threshold': m, 'keys': a['keys'], 'generation': 0,
+                                         'everyday': a['everyday'], 'sequence': 1, 'swap_sequence': 0,
+                                         'chain': {'generation': 0, 'series': 4, 'position': 9}})
+                text = json.dumps(r)
+                self.assertNotIn('me@example.org', text)
+                self.assertNotIn('sig', text.replace('swap_sequence', ''))
+                self.assertNotIn('contact', text)
+                # nothing for a key no account holds, whatever its shape
+                self.assertEqual(self.find_reply(bytes(32)), {'ok': True, 'accounts': []})
+                self.assertEqual(self.find_reply(os.urandom(32)), {'ok': True, 'accounts': []})
+
+    def test_find_without_a_chain(self):
+        rec, h = self.make(1, 1)
+        (found,) = self.find_reply(h._slot_keys(CTX, 1)[0])['accounts']
+        self.assertIsNone(found['chain'])
+
+    def test_find_is_refused_for_a_malformed_body_and_changes_nothing(self):
+        rec, h = self.make(2, 2)
+        before = copy.deepcopy(rec.accounts)
+        for body in (None, [], 'x', 7, {}, {'curve': None}, {'curve': 5}, {'curve': 'zz' * 32}, {'curve': '00' * 31},
+                     {'curve': '00' * 33}, {'curve': {}}, {'curve': [h._slot_keys(CTX, 1)[0].hex()]}):
+            self.assertFalse(rec.find(body)['ok'], body)
+            self.assertFalse(rec.handle('find', body)['ok'])
+        self.assertEqual(rec.accounts, before)
+
+    def test_find_after_a_swap_asks_with_the_new_key(self):
+        rec, h = self.make(3, 2)
+        old = h._slot_keys(CTX, 1)[0]
+        h.set_seed(1, new_seed(), keep_old=True)
+        body = h.swap(rec.info(), CTX, 1)
+        self.assertTrue(rec.swap(body)['ok'])
+        self.assertEqual(self.find_reply(old)['accounts'], [])           # the old key is no one's now
+        (found,) = self.find_reply(h._slot_keys(CTX, 1)[0])['accounts']
+        self.assertEqual(found['account'], self.account)                 # the account kept its first name
+        self.assertEqual(found['swap_sequence'], 1)
+
+    def lost_computer(self, h):
+        """A holder with the same seeds and no record of the account"""
+        return SoftwareHolder(h.seeds, threshold=h.threshold)
+
+    def find_adopt(self, h, rec=None, account=None):
+        rec = rec or self.rec
+        accounts = []
+        for old in (False, True):
+            for key in h.find_keys(CTX, old):
+                accounts += [c for c in rec.find({'curve': key.hex()})['accounts'] if c not in accounts]
+        return h.adopt(rec.info(), CTX, accounts, account)
+
+    def test_adopt_takes_the_account_a_new_computer_can_derive(self):
+        for n, m in CASES:
+            with self.subTest(n=n, m=m):
+                rec, h = self.make(n, m)
+                self.assertTrue(rec.contact(h.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+                self.assertTrue(rec.chain(h.register_chain(rec.info(), CTX, 4, 9))['ok'])
+                self.assertTrue(rec.signin_chain(h.signin_chain(rec.info(), CTX))['ok'])
+                new = self.lost_computer(h)
+                got = self.find_adopt(new)
+                self.assertEqual(got, h.known[CTX])
+                self.assertEqual(new.chains[CTX], {'series': 4, 'generation': 0, 'position': 8})
+                # and it works: owner actions at the recognizer, and the chain goes on
+                self.assertTrue(rec.contact(new.set_contact(rec.info(), CTX, 'b@example.org', 2))['ok'])
+                self.assertTrue(rec.signin(new.signin(rec.info(), CTX))['ok'])
+                self.assertTrue(rec.signin_chain(new.signin_chain(rec.info(), CTX))['ok'])
+
+    def test_adopt_with_a_replaced_seed_from_its_old_seed(self):
+        """The recognizer has not had the swap: the new computer holds the new seed and keeps the old one"""
+        for n, m in CASES:
+            with self.subTest(n=n, m=m):
+                rec, h = self.make(n, m)
+                slot = n
+                fresh = new_seed()
+                seeds = list(h.seeds)
+                seeds[slot - 1] = fresh
+                new = SoftwareHolder(seeds, threshold=m)
+                new.retired[slot] = h.seeds[slot - 1]
+                got = self.find_adopt(new)
+                self.assertEqual(got['account'], self.account)
+                self.assertTrue(rec.contact(new.set_contact(rec.info(), CTX, 'a@example.org', 1))['ok'])
+
+    def test_adopt_refuses_an_account_with_a_slot_it_cannot_derive(self):
+        rec, h = self.make(2, 2)
+        other = SoftwareHolder([h.seeds[0], new_seed()], threshold=2)     # slot 2 is someone else's
+        with self.assertRaises(HolderError) as cm:
+            self.find_adopt(other)
+        self.assertIn(self.account, str(cm.exception))
+        self.assertIn('some slot is not', str(cm.exception))
+        self.assertNotIn(CTX, other.known)
+        # the person picks it by its id: taken, though not every slot is theirs
+        got = self.find_adopt(other, account=self.account)
+        self.assertEqual(got['account'], self.account)
+
+    def test_adopt_refuses_someone_elses_account_that_names_the_holders_key(self):
+        """An account of another person naming this holder's public key in one slot is not adopted, even when it is
+        the only one found; the holder's own account is, when there is one."""
+        rec, mine = self.make(2, 2)
+        # the stranger's account: slot 1 is the holder's key pair (public, so anyone can name it), slot 2 theirs
+        theirs = SoftwareHolder([new_seed(), new_seed()], threshold=2)
+        stranger = {'keys': [{'curve': mine._slot_keys(CTX, 1)[0].hex(), 'hash': mine._slot_keys(CTX, 1)[1].hex()},
+                             {'curve': theirs._slot_keys(CTX, 2)[0].hex(), 'hash': theirs._slot_keys(CTX, 2)[1].hex()}],
+                    'threshold': 2, 'swap_sequence': 0, 'everyday': '00' * 32, 'generation': 0, 'contact': None,
+                    'sequence': 0, 'chain': None, 'signup': None}
+        rec.accounts.pop(self.account)
+        rec.accounts['ab' * 32] = stranger
+        new = self.lost_computer(mine)
+        with self.assertRaises(HolderError) as cm:
+            self.find_adopt(new, rec=rec)
+        self.assertIn('ab' * 32, str(cm.exception))
+        self.assertIn('some slot is not', str(cm.exception))
+        self.assertNotIn(CTX, new.known)
+        # both exist: only the holder's own is taken, by itself
+        rec2, mine2 = self.make(2, 2, seeds=mine.seeds)
+        rec2.accounts['ab' * 32] = stranger
+        new2 = self.lost_computer(mine)
+        self.assertEqual(self.find_adopt(new2, rec=rec2)['account'], self.account)
+
+    def test_adopt_needs_the_same_number_of_seeds_and_threshold(self):
+        rec, h = self.make(3, 2)
+        for seeds, m in ((h.seeds[:2], 2), (h.seeds, 3), (h.seeds[:1], 1), (h.seeds + [new_seed()], 2)):
+            with self.subTest(n=len(seeds), m=m):
+                other = SoftwareHolder(seeds, threshold=m)
+                with self.assertRaises(HolderError):
+                    self.find_adopt(other)
+                with self.assertRaises(HolderError):     # nor by its id
+                    self.find_adopt(other, account=self.account)
+
+    def test_adopt_with_two_matching_accounts_asks_the_person(self):
+        rec, h = self.make(1, 1)
+        # the same seed signed up twice, as two accounts: only possible with other keys in one slot, so they
+        # differ in the first name and the person has to choose
+        rec.accounts['cd' * 32] = copy.deepcopy(self.acct())
+        new = self.lost_computer(h)
+        with self.assertRaises(HolderError) as cm:
+            self.find_adopt(new)
+        self.assertIn(self.account, str(cm.exception))
+        self.assertIn('cd' * 32, str(cm.exception))
+        self.assertEqual(self.find_adopt(new, account='cd' * 32)['account'], 'cd' * 32)
+
+    def test_adopt_is_not_fooled_by_a_malformed_find_reply(self):
+        rec, h = self.make(1, 1)
+        new = self.lost_computer(h)
+        good = rec.find({'curve': h._slot_keys(CTX, 1)[0].hex()})['accounts'][0]
+        for bad in (None, 'x', {}, [None], [3], [{}], [dict(good, keys=5)], [dict(good, keys=[{}])],
+                    [dict(good, threshold='1')], [dict(good, threshold=True)], [dict(good, account='zz')],
+                    [dict(good, generation=-1)], [dict(good, chain={'series': 1})],
+                    [dict(good, keys=[dict(good['keys'][0], curve='00')])]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(HolderError):
+                    new.adopt(rec.info(), CTX, bad)
+                self.assertNotIn(CTX, new.known)
+        with self.assertRaises(HolderError):
+            new.adopt(rec.info(), 'other.example', [good])        # the context is the one expected
 
     def test_swap_old_pair_stops_and_new_pair_counts(self):
         for n, m in CASES:
@@ -770,10 +958,121 @@ class Cli(unittest.TestCase):
             self.assertEqual(code, 0, out)
             code, out = self.run_cli(*base, *seeds2, '--url', ub, 'contact', 'b.example', 'me@example.org', '1')
             self.assertEqual(code, 0, out)
-            # a second swap of the same seed has nothing to change
+            # a second swap of the same seed has nothing to change: nothing lacks it
+            code, out = self.run_cli(*base, *seeds2, 'swap-all', '2')
+            self.assertEqual(code, 0, out)
+            self.assertIn('a.example already has the swap', out)
+            self.assertIn('every recognizer in the list (2) has the swap of seed 2', out)
+
+    def test_find_on_a_new_computer(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as home2:
+            ra, ua = self.serve('a.example')
+            m = [K.new_mnemonic() for _ in range(3)]
+            seeds = [x for mm in m for x in ('--software-seed', mm)]
+            self.assertEqual(self.run_cli('--home', home, '--store', 'files', *seeds, '--url', ua, 'signup',
+                                          'a.example')[0], 0)
+            (account,) = ra.accounts
+            base = ['--home', home2, '--store', 'files']
+            code, out = self.run_cli(*base, *seeds, '--url', ua, 'find', 'a.example')
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'found account {account}: 3 seeds, 2 needed', out)
+            code, out = self.run_cli(*base, *seeds, 'recognizers')
+            self.assertIn('a.example', out)
+            # the new computer works at once
+            code, out = self.run_cli(*base, *seeds, '--url', ua, 'contact', 'a.example', 'me@example.org', '1')
+            self.assertEqual(code, 0, out)
+            self.assertEqual(ra.accounts[account]['contact'], 'me@example.org')
+            # a seed replaced there later goes above the everyday generation the account is at, not this computer's
+            ra.accounts[account]['generation'] = 5
+            home3 = tempfile.mkdtemp()
+            base3 = ['--home', home3, '--store', 'files', '--name', 'n']
+            self.assertEqual(self.run_cli(*base3, *seeds, '--url', ua, 'find', 'a.example')[0], 0)
+            changed = [*seeds[:-1], K.new_mnemonic()]
+            code, out = self.run_cli(*base3, *changed, 'swap-all', '3')
+            self.assertEqual(code, 0, out)
+            self.assertEqual(ra.accounts[account]['generation'], 6)
+            # another account with this holder's key in a slot, and no other: not taken, and the list is shown
+            rb, ub = self.serve('b.example')
+            theirs = [K.new_mnemonic() for _ in range(2)]
+            self.assertEqual(self.run_cli('--home', tempfile.mkdtemp(), '--store', 'files',
+                                          '--software-seed', m[0], '--software-seed', theirs[0],
+                                          '--software-seed', theirs[1], '--url', ub, 'signup', 'b.example')[0], 0)
+            (theirs_id,) = rb.accounts
+            # the stranger's account names this holder's slot 1 key (public) in its slot 1: so it is found by it
+            code, out = self.run_cli(*base, *seeds, '--url', ub, 'find', 'b.example')
+            self.assertEqual(code, 1, out)
+            self.assertIn(theirs_id, out)
+            self.assertNotIn('b.example', self.run_cli(*base, *seeds, 'recognizers')[1])
+            # a context the server is not: refused before anything is asked
+            code, out = self.run_cli(*base, *seeds, '--url', ub, 'find', 'a.example')
+            self.assertEqual(code, 1, out)
+
+    def test_swap_all_names_every_recognizer_that_still_lacks_the_swap(self):
+        with tempfile.TemporaryDirectory() as home:
+            ra, ua = self.serve('a.example')
+            rb, ub = self.serve('b.example')
+            rc, uc = self.serve('c.example')
+            m = [K.new_mnemonic() for _ in range(3)]
+            seeds = [x for mm in m for x in ('--software-seed', mm)]
+            label = hashlib.sha256(b''.join(K.bip39_seed(x) for x in m)).hexdigest()[:8]
+            base = ['--home', home, '--store', 'files']
+            for ctx, url in (('a.example', ua), ('b.example', ub), ('c.example', uc)):
+                self.assertEqual(self.run_cli(*base, *seeds, '--url', url, 'signup', ctx)[0], 0)
+            # b is not in the list by url, c is out of reach
+            name = os.path.join(home, f'protocol-software-0-{label}.json')
+            with open(name) as f:
+                state = json.load(f)
+            del state['recognizers']['b.example']['url']
+            state['recognizers']['c.example']['url'] = 'http://127.0.0.1:9'
+            with open(name, 'w') as f:
+                json.dump(state, f)
+            new = K.new_mnemonic()
+            seeds2 = ['--software-seed', m[0], '--software-seed', new, '--software-seed', m[2], '--name', label]
             code, out = self.run_cli(*base, *seeds2, 'swap-all', '2')
             self.assertEqual(code, 1, out)
-            self.assertIn('already holds', out)
+            self.assertIn('2 of 3 recognizers in the list still lack the swap of seed 2', out)
+            self.assertRegex(out, r'  b\.example  \(not tried: no url\)')
+            self.assertRegex(out, r'  c\.example  \(not done\)')
+            self.assertNotIn('  a.example  (', out)
+            self.assertIn('Keep the old seed of slot 2', out)
+            self.assertNotIn('can be removed', out)
+            self.assertNotIn('safe', out.lower())
+            (a,) = ra.accounts.values()
+            self.assertEqual(a['swap_sequence'], 1)
+            # all reachable now: nothing lacks it, and the old seed can go
+            with open(name) as f:
+                state = json.load(f)
+            state['recognizers']['b.example']['url'] = ub
+            state['recognizers']['c.example']['url'] = uc
+            with open(name, 'w') as f:
+                json.dump(state, f)
+            code, out = self.run_cli(*base, *seeds2, 'swap-all', '2')
+            self.assertEqual(code, 0, out)
+            self.assertIn('every recognizer in the list (3) has the swap of seed 2', out)
+            self.assertIn('can be removed on the device', out)
+            self.assertNotIn('still lack', out)
+
+    def test_swap_and_swap_all_for_one_seed_and_n_of_n(self):
+        for count in (1, 2):
+            with self.subTest(seeds=count), tempfile.TemporaryDirectory() as home:
+                ra, ua = self.serve('a.example')
+                m = [K.new_mnemonic() for _ in range(count)]
+                seeds = [x for mm in m for x in ('--software-seed', mm)]
+                label = hashlib.sha256(b''.join(K.bip39_seed(x) for x in m)).hexdigest()[:8]
+                base = ['--home', home, '--store', 'files']
+                self.assertEqual(self.run_cli(*base, *seeds, '--url', ua, 'signup', 'a.example')[0], 0)
+                new = K.new_mnemonic()
+                seeds2 = ['--software-seed', new] + [x for mm in m[1:] for x in ('--software-seed', mm)]
+                seeds2 += ['--name', label]
+                # the replaced seed is a signer: without it (not kept) nothing can sign
+                code, out = self.run_cli(*base, *seeds2, 'swap-all', '1')
+                self.assertEqual(code, 1, out)
+                self.assertIn('a.example  (not done)', out)
+                code, out = self.run_cli(*base, *seeds2, '--old-seed', f'1={m[0]}', 'swap-all', '1')
+                self.assertEqual(code, 0, out)
+                self.assertIn('has the swap of seed 1', out)
+                (a,) = ra.accounts.values()
+                self.assertEqual(a['keys'][0]['curve'], K.owner_pubkey(K.bip39_seed(new), 0, 'a.example').hex())
 
     def test_swap_one_context_and_failures_are_reported(self):
         with tempfile.TemporaryDirectory() as home:

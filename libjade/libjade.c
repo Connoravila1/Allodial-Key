@@ -423,6 +423,9 @@ void process_libjade_request(const cbor_msg_t* const ctx)
         size_t bytes_len = 0;
         rpc_get_bytes_ptr("bytes", &params, &bytes, &bytes_len);
         if (bytes_len && libjade_load_nvs(bytes, bytes_len) == ESP_OK) {
+            // The wallet in the loaded storage is locked: nothing of the old one stays in memory
+            keychain_clear();
+            keychain_init_cache();
             jade_process_reply_to_message_ok_ex(ctx);
             return;
         }

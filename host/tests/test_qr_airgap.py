@@ -449,7 +449,7 @@ class QrKeySetTests(QrBase):
     def test_the_key_set_survives_the_pin(self):
         """setUp set the PIN and logged out, which wiped the key set from memory: this unlock read it from storage."""
         self.unlock()
-        self.assertEqual(self.qdev.key_set_info(), (3, 2, [3]))
+        self.assertEqual(self.qdev.key_set_info(), (3, 2, [3], []))
         self.assertEqual(self.qdev.get_owner_keys(CTX, 0, 1), self.pairs()[0])
         self.assertEqual(self.qdev.get_owner_keys(CTX, 0, 3), self.pairs()[2])
         self.assertEqual(self.qdev.get_everyday_branches(0), [K.everyday_branch(s, 0, 0) for s in self.SEEDS])

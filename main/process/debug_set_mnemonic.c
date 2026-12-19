@@ -104,11 +104,17 @@ void debug_set_mnemonic_process(void* process_ptr)
     }
 
     // A key set: 'mnemonics' (the words of slots 2 and up, as 'mnemonic' is slot 1), 'threshold' (m), and
-    // optionally 'device_only' (a list of slots) - for tests of m of n seeds.  Plain seeds, no passphrase.
+    // optionally 'device_only' (a list of slots) and 'passphrases' (a text for each of slots 2 and up, "" for
+    // none) - for tests of m of n seeds.  And 'old' ([[slot, mnemonic], ...]): old seeds, with no passphrase, also
+    // for one seed.
     uint8_t extra = 0, threshold = 1;
     uint16_t device_only = 0;
-    static uint8_t extra_seeds[KEYCHAIN_SLOTS_MAX - 1][KEYCHAIN_SLOT_SEED_LEN];
+    static keychain_seed_t extra_seeds[KEYCHAIN_SLOTS_MAX - 1];
+    static keychain_seed_t old_seeds[KEYCHAIN_SLOTS_MAX];
     SENSITIVE_PUSH(extra_seeds, sizeof(extra_seeds));
+    SENSITIVE_PUSH(old_seeds, sizeof(old_seeds));
+    memset(extra_seeds, 0, sizeof(extra_seeds));
+    memset(old_seeds, 0, sizeof(old_seeds));
     if (rpc_has_field_data("mnemonics", &params)) {
         CborValue arr, item;
         size_t len = 0;
@@ -119,7 +125,22 @@ void debug_set_mnemonic_process(void* process_ptr)
             jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid mnemonics or threshold");
             goto cleanup_slots;
         }
+        CborValue parr, pitem;
+        size_t plen = 0;
+        const bool has_passphrases = rpc_has_field_data("passphrases", &params);
+        if (has_passphrases
+            && (!rpc_get_array("passphrases", &params, &parr, &plen) || plen != len
+                || cbor_value_enter_container(&parr, &pitem) != CborNoError)) {
+            jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid passphrases");
+            goto cleanup_slots;
+        }
         for (size_t i = 0; i < len; ++i) {
+            char slot_passphrase[PASSPHRASE_MAX_LEN + 1] = "";
+            SENSITIVE_PUSH(slot_passphrase, sizeof(slot_passphrase));
+            size_t plen_i = sizeof(slot_passphrase) - 1;
+            const bool pass_ok = !has_passphrases
+                || (cbor_value_is_text_string(&pitem)
+                    && cbor_value_copy_text_string(&pitem, slot_passphrase, &plen_i, &pitem) == CborNoError);
             char words[MAX_MNEMONIC_LEN + 1];
             size_t wlen = sizeof(words) - 1;
             char expanded[MNEMONIC_BUFLEN];
@@ -131,14 +152,16 @@ void debug_set_mnemonic_process(void* process_ptr)
             const bool ok = cbor_value_is_text_string(&item)
                 && cbor_value_copy_text_string(&item, words, &wlen, &item) == CborNoError
                 && expand_and_validate_mnemonic((const uint8_t*)words, wlen, expanded, sizeof(expanded), &written_words)
-                && keychain_derive_from_mnemonic(expanded, NULL, &slot_keydata)
+                && pass_ok && keychain_derive_from_mnemonic(expanded, slot_passphrase, &slot_keydata)
                 && slot_keydata.seed_len == KEYCHAIN_SLOT_SEED_LEN;
             if (ok) {
-                memcpy(extra_seeds[i], slot_keydata.seed, KEYCHAIN_SLOT_SEED_LEN);
+                memcpy(extra_seeds[i].seed, slot_keydata.seed, KEYCHAIN_SLOT_SEED_LEN);
+                extra_seeds[i].ready = true;
             }
             SENSITIVE_POP(&slot_keydata);
             SENSITIVE_POP(expanded);
             SENSITIVE_POP(words);
+            SENSITIVE_POP(slot_passphrase);
             if (!ok) {
                 jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid mnemonics");
                 goto cleanup_slots;
@@ -165,6 +188,47 @@ void debug_set_mnemonic_process(void* process_ptr)
         extra = (uint8_t)len;
         threshold = (uint8_t)m;
     }
+    if (rpc_has_field_data("old", &params)) {
+        CborValue arr, item;
+        size_t len = 0;
+        if (!rpc_get_array("old", &params, &arr, &len) || len > (size_t)extra + 1
+            || cbor_value_enter_container(&arr, &item) != CborNoError) {
+            jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid old");
+            goto cleanup_slots;
+        }
+        for (size_t i = 0; i < len; ++i) {
+            CborValue pair;
+            char words[MAX_MNEMONIC_LEN + 1];
+            size_t wlen = sizeof(words) - 1;
+            char expanded[MNEMONIC_BUFLEN];
+            size_t written_words = 0;
+            uint64_t slot = 0;
+            SENSITIVE_PUSH(words, sizeof(words));
+            SENSITIVE_PUSH(expanded, sizeof(expanded));
+            keychain_t old_keydata = { 0 };
+            SENSITIVE_PUSH(&old_keydata, sizeof(old_keydata));
+            bool ok = cbor_value_is_array(&item) && cbor_value_enter_container(&item, &pair) == CborNoError
+                && cbor_value_is_unsigned_integer(&pair) && cbor_value_get_uint64(&pair, &slot) == CborNoError
+                && slot >= 1 && slot <= (uint64_t)extra + 1 && !old_seeds[slot - 1].present
+                && cbor_value_advance(&pair) == CborNoError && cbor_value_is_text_string(&pair)
+                && cbor_value_copy_text_string(&pair, words, &wlen, &pair) == CborNoError && cbor_value_at_end(&pair)
+                && cbor_value_leave_container(&item, &pair) == CborNoError
+                && expand_and_validate_mnemonic((const uint8_t*)words, wlen, expanded, sizeof(expanded), &written_words)
+                && keychain_derive_from_mnemonic(expanded, NULL, &old_keydata)
+                && old_keydata.seed_len == KEYCHAIN_SLOT_SEED_LEN;
+            if (ok) {
+                memcpy(old_seeds[slot - 1].seed, old_keydata.seed, KEYCHAIN_SLOT_SEED_LEN);
+                old_seeds[slot - 1].ready = old_seeds[slot - 1].present = true;
+            }
+            SENSITIVE_POP(&old_keydata);
+            SENSITIVE_POP(expanded);
+            SENSITIVE_POP(words);
+            if (!ok) {
+                jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid old");
+                goto cleanup_slots;
+            }
+        }
+    }
 
     // Pop up a notification that the wallet has been injected
     // (In a 'real' scenario the wallet is not set without some gui activity)
@@ -181,6 +245,13 @@ void debug_set_mnemonic_process(void* process_ptr)
         jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Two slots hold the same seed");
         goto cleanup_slots;
     }
+    for (uint8_t slot = 1; slot <= extra + 1; ++slot) {
+        if (old_seeds[slot - 1].present && !keychain_set_old(slot, &old_seeds[slot - 1])) {
+            keychain_clear();
+            jade_process_reject_message(process, CBOR_RPC_BAD_PARAMETERS, "Invalid old");
+            goto cleanup_slots;
+        }
+    }
 
     // To be consistent with normal wallet setup in mnemonic.c ...
     if (!temporary_wallet) {
@@ -195,6 +266,7 @@ void debug_set_mnemonic_process(void* process_ptr)
     JADE_LOGI("Success");
 
 cleanup_slots:
+    SENSITIVE_POP(old_seeds);
     SENSITIVE_POP(extra_seeds);
 cleanup:
     SENSITIVE_POP(&keydata);

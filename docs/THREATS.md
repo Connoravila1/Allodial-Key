@@ -126,17 +126,20 @@ Each line: what the attacker gets, and whether the signer's bar holds.
 
 - Forgotten PIN or lost signer: restore the seed onto a signer; every key
   comes back the same.  Reconnect your computers.
-- Lost seed words with a working signer: with a set that has a seed to spare
-  (2-of-3, say), the signer replaces the seed and the others sign the swap at
-  each site.  With one seed, or a set where every seed must sign, there is no
-  way yet: the old seed has to sign its own swap, and the signer cannot hold
-  the old and the new one together.  It refuses the replacement.
-- **Open: a second replacement too soon.**  The signer wipes a replaced seed
-  at once and does not know which sites have had the swap.  In a 2-of-3,
-  replacing a second seed before every site has the first swap locks the
-  owner out of the sites that are behind.  Keeping the old seed until the
-  swaps are done, as one keeps an old Bitcoin wallet until it is empty, would
-  fix both this and the case above.
+- Lost seed words with a working signer: the signer replaces the seed and
+  keeps the old one, which can still sign, until the swap is done at every
+  site.  This works for one seed and for any set.
+- **The old seed is removed too soon.**  A site that has not had the swap may
+  then have too few seeds it knows, and the account there is lost.  The signer
+  cannot tell which sites are behind; the computer's list can, and `swap-all`
+  ends by naming them.  The signer asks before removing.
+- The signer is lost half way through a replacement: the old papers and the new
+  one rebuild it.  If the old words were the thing that was lost, sites not yet
+  swapped are lost when that seed was needed there.
+- The computer is lost after a swap: the site finds the account from a current
+  key (PROTOCOL.md section 5).
+- A forgotten passphrase is a lost seed.  A mistyped one gives other keys, and
+  nothing on the signer says so, as in Bitcoin.
 - Lost seed and signer: with one seed nothing comes back, as in Bitcoin.  With
   a set, the papers that are left restore it if they reach the threshold.
 
@@ -150,7 +153,8 @@ Each line: what the attacker gets, and whether the signer's bar holds.
 - A site where the swap has not been done yet still counts the stolen seed,
   which stays short of the threshold there until more are stolen.
 - The signer holds the whole set behind one PIN.  Whoever breaks the signer
-  open gets every seed.
+  open gets every seed, old ones included, except those whose passphrase it
+  asks for at every unlock.
 
 ## 8. Builds
 

@@ -47,12 +47,19 @@ software (tests only).  Chain position and (software) generation are kept in --h
   contact CONTEXT ADDRESS SEQUENCE      set the contact address ("none" removes it)
   chain CONTEXT SERIES LENGTH           register a hash chain
   signin-chain CONTEXT                  sign in with the next chain value
-  swap CONTEXT SLOT                     several seeds (or one): the seed now in SLOT replaces the one the server knows,
-                                        signed by any m current slots (the replaced seed's too, given as --old-seed
-                                        SLOT=MNEMONIC); then the everyday key is replaced, since it comes from all the
-                                        seeds.  Give --software-seed once per seed, the new seed in its slot
-  swap-all SLOT                         the same at every recognizer in the list, one by one (no --url)
+  swap CONTEXT SLOT                     one seed or several: the seed now in SLOT replaces the one the server knows,
+                                        signed by m slots, the other seeds if they are enough, else the replaced
+                                        seed too (kept on the device; in software --old-seed SLOT=MNEMONIC); then
+                                        the everyday key is replaced, since it comes from all the seeds.  Give
+                                        --software-seed once per seed, the new seed in its slot
+  swap-all SLOT                         the same at every recognizer in the list, one by one (no --url), and a
+                                        summary: each one still lacking the swap, by name, and whether the old seed
+                                        can be removed on the device
   recognizers                           the list: where this holder signed up (kept in --home with the state)
+  find CONTEXT [--account HEX]          a new computer: ask the server (--url) for the accounts that hold this
+                                        holder's keys, and keep the one that is this holder's (same number of seeds
+                                        and threshold, every slot from a current or an old seed); with several, or
+                                        a slot not known, it lists them and --account takes one
 
 Several seeds: a device that holds them needs no option here.  In software, for tests only: --software-seed
 MNEMONIC once per seed, in slot order, 1 to 15, and --threshold m (default a majority).  Every owner action is then signed by m of them, and
@@ -73,7 +80,7 @@ import sys
 from . import keys as K
 from . import screen
 from .device import Device, DeviceError
-from .holder import DeviceHolder, HolderError, SoftwareHolder
+from .holder import AlreadySwapped, DeviceHolder, HolderError, SoftwareHolder
 from .holder_store import HolderFileError
 from .message import MessageError, check, message_hash, verify, verify_owner_message, verify_owner_replace
 from .secp import schnorr_sign, xonly_pubkey
@@ -172,7 +179,7 @@ def everyday_record(wallet: int, generation: int, cc: bytes, k: bytes) -> dict:
     return secret_everyday_record(wallet, generation, [(cc, k)])
 
 
-PROTOCOL_COMMANDS = ('signup', 'signin', 'contact', 'chain', 'signin-chain', 'swap', 'swap-all', 'recognizers')
+PROTOCOL_COMMANDS = ('signup', 'signin', 'contact', 'chain', 'signin-chain', 'swap', 'swap-all', 'recognizers', 'find')
 LOCAL_COMMANDS = ('swap-all', 'recognizers')      # no --url: they use the list of recognizers
 
 
@@ -192,6 +199,37 @@ def swap_at(holder, client, context: str, slot: int, target: int) -> bool:
     if not reply.get('ok'):
         holder.generation, holder.chains = before
     return bool(reply.get('ok'))
+
+
+def find_account(holder, client, info, context: str, account: str = None) -> dict:
+    """Ask a recognizer which accounts hold this holder's keys (`find`), with each current key and then, if that
+    finds nothing, each old key; then keep the one account that is this holder's (Holder.adopt)."""
+    found = {}
+    for old in (False, True):
+        for key in holder.find_keys(context, old):
+            reply = client.post('find', {'curve': key.hex()})
+            if not reply.get('ok') or not isinstance(reply.get('accounts'), list):
+                raise HolderError(f'the recognizer refused: {reply.get("error")}')
+            for c in reply['accounts']:
+                if isinstance(c, dict):
+                    found.setdefault(c.get('account'), c)
+        if found:
+            break
+    return holder.adopt(info, context, list(found.values()), account)
+
+
+def print_swap_summary(holder, slot: int, lacking: dict):
+    """What swap-all leaves: every recognizer in the list still without the swap, by name, and whether the old
+    seed of the slot can be removed on the device.  Recognizers not in the list are not known here."""
+    if lacking:
+        print(f'{len(lacking)} of {len(holder.known)} recognizers in the list still lack the swap of seed {slot}:')
+        for context in sorted(lacking):
+            print(f'  {context}  ({lacking[context]})')
+        print(f'Keep the old seed of slot {slot} on the device: it can still sign for those.')
+    else:
+        print(f'every recognizer in the list ({len(holder.known)}) has the swap of seed {slot}.')
+        print(f'The old seed of slot {slot} can be removed on the device (Options, Remove old seed), unless some '
+              'recognizer is not in this list: it is not checked here.')
 
 
 def run_protocol(a, home: Home, store) -> int:
@@ -273,26 +311,43 @@ def run_protocol(a, home: Home, store) -> int:
 
         if a.cmd in ('swap', 'swap-all'):
             slot = a.slot
-            target = holder.generation + 1      # one new everyday generation for every recognizer swapped now
+            # one new everyday generation for every recognizer swapped now, above the one each is at
+            target = max([holder.generation] + [r.get('generation', 0) for r in holder.known.values()]) + 1
             if a.cmd == 'swap':
                 todo = [(a.context, a.url)]
             else:
                 todo = [(c, r['url']) for c, r in sorted(holder.known.items()) if r.get('url')]
                 if not todo:
                     raise SystemExit('no recognizer with a url in the list: sign up with --url first')
-            failed = 0
+            lacking = {}        # context -> why it still lacks the swap
             for context, url in todo:
                 try:
-                    ok = swap_at(holder, Client(url), context, slot, target)
+                    if not swap_at(holder, Client(url), context, slot, target):
+                        lacking[context] = 'refused'
+                except AlreadySwapped:
+                    print(f'{context} already has the swap')
                 except (HolderError, ValueError, OSError) as e:
                     print(f'{context} refused: {e}')
-                    ok = False
-                failed += not ok
+                    lacking[context] = 'not done'
                 if holder.known.get(context, {}).get('swap_sequence'):
                     save()          # keep what was accepted, whatever happens at the next one
-            return 1 if failed else 0
+            if a.cmd == 'swap-all':
+                for context in sorted(holder.known):
+                    if context not in dict(todo):
+                        lacking[context] = 'not tried: no url'
+                print_swap_summary(holder, slot, lacking)
+            return 1 if lacking else 0
         client = Client(a.url)
         info = client.info()
+        if a.cmd == 'find':
+            rec = find_account(holder, client, info, a.context, a.account)
+            rec['url'] = a.url
+            save()
+            print(f'found account {rec["account"]}: {len(rec["keys"])} seeds, {rec["threshold"]} needed, '
+                  f'generation {rec["generation"]}, swap sequence {rec["swap_sequence"]}')
+            print(f'If it refuses to sign you in, its everyday key is an older one: replace {a.context} '
+                  f'{rec["generation"] + 1}')
+            return 0
         if a.cmd == 'signup':
             req, body = 'signup', holder.signup(info, a.context)
         elif a.cmd == 'signin':
@@ -376,6 +431,10 @@ def main(argv=None):
     s.add_argument('slot', type=int)
     sub.add_parser('swap-all').add_argument('slot', type=int)
     sub.add_parser('recognizers')
+    s = sub.add_parser('find')
+    s.add_argument('context')
+    s.add_argument('--account', metavar='HEX', help='take this account when several (or none matching every slot) '
+                                                    'are found')
     sub.add_parser('address').add_argument('context')
     s = sub.add_parser('sign-everyday')
     s.add_argument('context')
@@ -487,7 +546,7 @@ def main(argv=None):
                 dev.debug_set_mnemonic(TEST_MNEMONIC)
                 print('test seed loaded (public mnemonic: never use for anything real)')
             elif a.cmd == 'watchonly':
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 show(screen.pages(screen.WATCHONLY, wallet=w, slots=n, slot=a.slot))
                 cc, pk = dev.get_watchonly(w, a.slot)
                 if a.slot == 1:
@@ -496,20 +555,20 @@ def main(argv=None):
                 else:
                     print(f'seed {a.slot} of {n}: chain code {cc.hex()}  key {pk.hex()}  (only seed 1\'s is kept)')
             elif a.cmd == 'everyday':
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 show(screen.pages(screen.EVERYDAY, wallet=w, generation=a.generation, slots=n))
                 put_everyday(store(), w, secret_everyday_record(w, a.generation,
                                                                 dev.get_everyday_branches(a.generation, w)))
                 print(f'kept in {store().describe()}: everyday branch of wallet {w}, generation {a.generation}')
             elif a.cmd == 'pubkey':
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 show(screen.pages(screen.SHARE_KEY, wallet=w, context=a.context, slots=n, slot=a.slot))
                 pk, hpk = dev.get_owner_keys(a.context, w, a.slot)
                 print(f'owner     {pk.hex()}')
                 print(f'hash key  {hpk.hex()}')
             elif a.cmd == 'sign':
                 check(a.context, a.message)
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 signers = tuple(range(1, m + 1))
                 show(screen.pages(screen.SIGN, wallet=w, context=a.context, message=a.message,
                                   hash32=message_hash(a.context, a.message), slots=n, threshold=m,
@@ -529,7 +588,7 @@ def main(argv=None):
                 expect = None
                 if os.path.exists(home._file(f'watchonly-{w}.json')):
                     expect = K.owner_pubkey_from_watchonly(*home.watchonly(w), a.context)
-                n, m, _ = dev.key_set_info()
+                n, m = dev.key_set_info()[:2]
                 signers = tuple(range(1, m + 1))
                 show(screen.pages(screen.REPLACE, wallet=w, generation=a.generation, context=a.context,
                                   hash32=b'\0' * 4, slots=n, threshold=m, signers=signers) or [])

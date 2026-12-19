@@ -1,9 +1,9 @@
-// Lines of "<kind> <wallet> <generation> <context hex> <message hex> [<n1> <n2> [<slots> <threshold> <slot> <signers>]]" in
+// Lines of "<kind> <wallet> <generation> <context hex> <message hex> [<n1> <n2> [<slots> <threshold> <slot> <signers> [<old>]]]" in
 // (hex "-" for none); one JSON object per line out:
 //   {"ctx_ok":..,"msg_ok":..,"pages":[[title, body], ...] or null (invalid or refused)}
 // kind: 0 share key, 1 sign, 2 replace, 3 watch-only, 4 everyday, 5 sign-up, 6 chain, 7 contact, 8 swap
 // slots/threshold: the key set (n, m); slot: the seed asked for or replaced; signers: slots that sign, comma-separated
-// ("-" for none)
+// ("-" for none); old: the slots whose old seed signs (or, for a share-key, whose old seed's key is shared), the same way
 // The message field is the challenge (16 bytes) for a sign-up and the address for a contact ("-": remove it);
 // n1 is the series (chain) or the sequence (contact, swap), n2 the chain length.
 #include "common.h"
@@ -12,8 +12,8 @@ int main(void)
 {
     static char line[4096];
     while (fgets(line, sizeof(line), stdin)) {
-        char* f[11];
-        for (int i = 0; i < 11; ++i) {
+        char* f[12];
+        for (int i = 0; i < 12; ++i) {
             f[i] = strtok(i ? NULL : line, " \r\n");
             if (!f[i] && i < 5) {
                 abort();
@@ -30,6 +30,13 @@ int main(void)
         if (f[10] && strcmp(f[10], "-")) {
             for (char* t = strtok(f[10], ","); t && signer_count < AUTH_SLOTS_MAX; t = strtok(NULL, ",")) {
                 signers[signer_count++] = (uint8_t)strtoul(t, NULL, 10);
+            }
+        }
+        uint16_t old = 0;
+        if (f[11] && strcmp(f[11], "-")) {
+            for (char* t = strtok(f[11], ","); t; t = strtok(NULL, ",")) {
+                const unsigned long x = strtoul(t, NULL, 10);
+                old |= (x >= 1 && x <= AUTH_SLOTS_MAX) ? (uint16_t)(1u << (x - 1)) : 0;
             }
         }
         const int cok = auth_context_valid(ctx, cl), mok = auth_message_valid(msg, ml);
@@ -50,7 +57,8 @@ int main(void)
             .slots = f[7] ? (uint8_t)strtoul(f[7], NULL, 10) : 1,
             .threshold = f[8] ? (uint8_t)strtoul(f[8], NULL, 10) : 1,
             .slot = f[9] ? (uint8_t)strtoul(f[9], NULL, 10) : 1,
-            .signer_count = (uint8_t)signer_count };
+            .signer_count = (uint8_t)signer_count,
+            .old = old };
         memcpy(r.signers, signers, sizeof(r.signers));
         const int needs_ctx = kind <= 2 || kind >= 5, needs_msg = kind == 1;
         const int counters_ok = kind < 5 || (generation <= AUTH_GENERATION_MAX && n1 <= AUTH_SEQUENCE_MAX

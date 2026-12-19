@@ -72,7 +72,7 @@ int main(int argc, char** argv)
         char* m = malloc(ml ? ml : 1);
         memcpy(c, ctx, cl);
         memcpy(m, msg, ml);
-        const auth_request_t r = { .kind = kind,
+        auth_request_t r = { .kind = kind,
             .wallet = wallet,
             .generation = generation,
             .context = c,
@@ -80,6 +80,31 @@ int main(int argc, char** argv)
             .message = m,
             .message_len = ml,
             .hash = hash };
+        // Now and then a key set, m of n signers in a random order, some of them (or by mistake other slots) old
+        if (rnd() % 3 == 0) {
+            const unsigned n = 1 + rnd() % AUTH_SLOTS_MAX;
+            const unsigned t = n > 1 ? 1 + rnd() % n : 1;
+            r.slots = (uint8_t)n;
+            r.threshold = (uint8_t)t;
+            uint8_t order[AUTH_SLOTS_MAX];
+            for (unsigned i = 0; i < n; ++i) {
+                order[i] = (uint8_t)(i + 1);
+            }
+            for (unsigned i = n; i > 1; --i) {
+                const unsigned j = rnd() % i, x = order[i - 1];
+                order[i - 1] = order[j];
+                order[j] = (uint8_t)x;
+            }
+            r.signer_count = (uint8_t)(rnd() % 20 ? t : rnd() % 17);
+            memcpy(r.signers, order, n < r.signer_count ? n : r.signer_count);
+            r.old = 0;
+            for (unsigned i = 0; i < r.signer_count && i < n && rnd() % 3; ++i) {
+                r.old = (uint16_t)(r.old | (1u << (order[i] - 1))); // mostly old seeds are signers
+            }
+            if (rnd() % 16 == 0) {
+                r.old = (uint16_t)rnd(); // and now and then any slots
+            }
+        }
         const int cok = auth_context_valid(c, cl), mok = auth_message_valid(m, ml);
         if ((kind > AUTH_REQ_REPLACE || cok) && (kind != AUTH_REQ_SIGN || mok)) {
             ++valid;

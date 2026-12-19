@@ -519,6 +519,19 @@ class Http(unittest.TestCase):
         self.assertFalse(c.post('signin-chain', {'account': h._account_id(CTX), 'value': '00' * 32})['ok'])
         self.assertFalse(c.post('nope', {})['ok'])
 
+    def test_find_over_http(self):
+        c, h = self.client, self.h
+        self.assertTrue(c.post('signup', h.signup(c.info(), CTX))['ok'])
+        key = h._slot_keys(CTX, 1)[0].hex()
+        r = c.post('find', {'curve': key})
+        self.assertEqual([a['account'] for a in r['accounts']], [h._account_id(CTX)])
+        self.assertEqual(c.post('find', {'curve': '00' * 32}), {'ok': True, 'accounts': []})
+        self.assertFalse(c.post('find', {'curve': 'zz'})['ok'])
+        self.assertFalse(c.post('find', {})['ok'])
+        new = SoftwareHolder(SEED)
+        self.assertEqual(new.adopt(c.info(), CTX, r['accounts'])['account'], h._account_id(CTX))
+        self.assertTrue(c.post('contact', new.set_contact(c.info(), CTX, 'me@example.org', 1))['ok'])
+
     def test_bad_requests(self):
         import urllib.request, urllib.error
         base = self.client.url

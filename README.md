@@ -75,6 +75,10 @@ A few other things worth knowing.
 - One seed is enough to start. A set of up to 15 works too, with any threshold,
   such as 2 of 3. Then one stolen seed signs nothing and one lost seed can be
   swapped out. All of them sit on one device for now.
+- Any seed can be replaced, even a lone one. The device keeps the old seed
+  around until every site has heard about the new one, much like an old wallet
+  stays around until it's empty.
+- Each seed can have its own passphrase.
 - Sites store public keys only. A breach leaks nothing anyone could sign in
   with.
 - There's no PIN server. The device's PIN works together with a secret held

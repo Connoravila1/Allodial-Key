@@ -83,9 +83,10 @@ def run_req_ext(reqs):
 
 
 def run_req_set(reqs):
-    """reqs: [(kind, wallet, generation, context, message or None, n1, n2, slots, threshold, slot, signers)]"""
-    lines = [f'{k} {w} {g} {_hex(c)} {_hex(m)} {n1} {n2} {n} {t} {sl} {",".join(map(str, sg)) or "-"}\n'
-             for k, w, g, c, m, n1, n2, n, t, sl, sg in reqs]
+    """reqs: [(kind, wallet, generation, context, message or None, n1, n2, slots, threshold, slot, signers[, old])]"""
+    lines = [f'{k} {w} {g} {_hex(c)} {_hex(m)} {n1} {n2} {n} {t} {sl} {",".join(map(str, sg)) or "-"}'
+             f'{" " + (",".join(map(str, o[0])) or "-") if o else ""}\n'
+             for k, w, g, c, m, n1, n2, n, t, sl, sg, *o in reqs]
     r = subprocess.run([CLI], input=''.join(lines), capture_output=True, text=True)
     if r.returncode:
         raise AssertionError(f'C driver failed: {r.stderr[:500]}')
@@ -411,11 +412,11 @@ class KeySetScreens(unittest.TestCase):
 
     @staticmethod
     def py(req):
-        k, w, g, c, m, n1, n2, n, t, sl, sg = req
+        k, w, g, c, m, n1, n2, n, t, sl, sg, *o = req
         return screen.pages(k, wallet=w, generation=g, context=c, message=m if k == screen.SIGN else None,
                             hash32=bytes.fromhex('deadbeef'), challenge=m if k == screen.SIGNUP else None,
                             series=n1, length=n2, sequence=n1, address=m if k == screen.CONTACT else None,
-                            slots=n, threshold=t, slot=sl, signers=sg)
+                            slots=n, threshold=t, slot=sl, signers=sg, old=o[0] if o else ())
 
     def test_pages_agree_and_fit(self):
         reqs = self.reqs()
@@ -460,6 +461,71 @@ class KeySetScreens(unittest.TestCase):
                (3, 4, (1, 2, 3, 3)), (16, 2, (1, 2)), (3, 0, ())]
         reqs = [(screen.SIGN, 0, 0, 'a', 'hello', 0, 0, n, m, 1, sg) for n, m, sg in bad]
         for req, cv in zip(reqs, run_req_set(reqs)):
+            self.assertIsNone(cv['pages'], req)
+            self.assertIsNone(self.py(req), req)
+
+
+class OldSeedScreens(KeySetScreens):
+    """A request signed (partly) by old seeds says so on a page of its own, also with one seed; C and Python agree,
+    it fits at 15 signers all old, and an old seed that is not a signer, or in a request that cannot use one,
+    is refused."""
+
+    SETS = [(1, 1, (1,), (1,)), (2, 2, (1, 2), (1,)), (2, 2, (1, 2), (2,)), (2, 2, (1, 2), (1, 2)),
+            (3, 2, (1, 3), (3,)), (3, 2, (3, 1), (1, 3)), (5, 3, (1, 3, 5), (3,)),
+            (15, 8, tuple(range(1, 9)), tuple(range(1, 9))), (15, 15, tuple(range(1, 16)), tuple(range(1, 16))),
+            (15, 15, tuple(range(15, 0, -1)), (15, 1, 7)), (15, 1, (15,), (15,)), (15, 15, tuple(range(1, 16)), (9,))]
+
+    def reqs(self):
+        out = []
+        for n, m, sg, old in self.SETS:
+            for c in ('a', 'x' * 64):
+                for w in (0, 3):
+                    out += [(screen.SIGN, w, 0, c, 'Pay 4 USD', 0, 0, n, m, 1, sg, old),
+                            (screen.REPLACE, w, 9, c, None, 0, 0, n, m, 1, sg, old),
+                            (screen.CHAIN, w, 2, c, None, 5, 400, n, m, 1, sg, old),
+                            (screen.CONTACT, w, 0, c, 'me@example.org', 7, 0, n, m, 1, sg, old),
+                            (screen.CONTACT, w, 0, c, None, 7, 0, n, m, 1, sg, old),
+                            (screen.SWAP, w, 0, c, None, 1048576, 0, n, m, n, sg, old),
+                            (screen.SWAP, w, 0, c, None, 0, 0, n, m, 1, sg, old),
+                            (screen.SHARE_KEY, w, 0, c, None, 0, 0, n, m, old[0], (), (old[0],))]
+        return out
+
+    def test_the_old_seeds_are_named(self):
+        req = (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 3, 2, 1, (1, 3), (3,))
+        pages = run_req_set([req])[0]['pages']
+        self.assertIn(['Old Seed', 'Signed with the\nold seed of slot:\n3'], pages)
+        req = (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 1, 1, 1, (1,), (1,))
+        pages = run_req_set([req])[0]['pages']
+        self.assertEqual([p for p in pages if p[0] == 'Old Seed'], [['Old Seed', 'Signed with the\nold seed of slot:\n1']])
+        self.assertFalse(any('seeds sign' in b for _, b in pages))
+        req = (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 15, 15, 1, tuple(range(1, 16)), tuple(range(1, 16)))
+        pages = run_req_set([req])[0]['pages']
+        self.assertIn(['Old Seed', 'Signed with the\nold seeds of slots:\n1 2 3 4 5\n6 7 8 9 10\n11 12 13 14 15'], pages)
+        for _, body in pages:
+            self.assertLessEqual(screen_lines(body), TEXT_LINES, body)
+        # the share-key page says the key is the old seed's
+        req = (screen.SHARE_KEY, 0, 0, 'a', None, 0, 0, 3, 2, 2, (), (2,))
+        self.assertIn(['Share Key', 'Key of the old\nseed #2 of 3'], run_req_set([req])[0]['pages'])
+        req = (screen.SHARE_KEY, 0, 0, 'a', None, 0, 0, 1, 1, 1, (), (1,))
+        self.assertIn(['Share Key', 'Key of the old\nseed'], run_req_set([req])[0]['pages'])
+
+    def test_no_old_seed_reads_as_before(self):
+        for n, m, sg in KeySetScreens.SETS:
+            base = (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, n, m, 1, sg)
+            self.assertEqual(run_req_set([base])[0], run_req_set([base + ((),)])[0])
+            self.assertFalse(any(t == 'Old Seed' for t, _ in run_req_set([base])[0]['pages']))
+
+    def test_bad_old_refused(self):
+        bad = [(screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 3, 2, 1, (1, 3), (2,)),      # not a signer
+               (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 2, 2, 1, (1, 2), (3,)),
+               (screen.SIGNUP, 0, 3, 'a', bytes(16), 0, 0, 2, 2, 1, (1, 2), (1,)),   # a sign-up uses current seeds
+               (screen.SIGNUP, 0, 3, 'a', bytes(16), 0, 0, 1, 1, 1, (1,), (1,)),
+               (screen.WATCHONLY, 0, 0, None, None, 0, 0, 2, 2, 1, (), (1,)),
+               (screen.EVERYDAY, 0, 0, None, None, 0, 0, 2, 2, 1, (), (1,)),
+               (screen.SHARE_KEY, 0, 0, 'a', None, 0, 0, 3, 2, 2, (), (1,)),           # not the slot's own
+               (screen.SHARE_KEY, 0, 0, 'a', None, 0, 0, 3, 2, 2, (), (1, 2)),
+               (screen.SIGN, 0, 0, 'a', 'hello', 0, 0, 1, 1, 1, (1,), (2,))]
+        for req, cv in zip(bad, run_req_set(bad)):
             self.assertIsNone(cv['pages'], req)
             self.assertIsNone(self.py(req), req)
 

@@ -12,6 +12,34 @@ from authority import cbor
 from authority.device import Device
 
 
+NVS_MAGIC = b'JADE_NVS'
+
+
+def nvs_parse(data: bytes):
+    """A dump of the emulator's storage (libjade_request get_nvs) as [(namespace, key, value)]"""
+    assert data[:len(NVS_MAGIC)] == NVS_MAGIC
+    p, out = len(NVS_MAGIC), []
+    while p < len(data):
+        n = data[p]
+        ns = data[p + 1:p + 1 + n].decode()
+        p += 1 + n
+        n = data[p]
+        key = data[p + 1:p + 1 + n].decode()
+        p += 1 + n
+        length = int.from_bytes(data[p:p + 4], 'little')
+        out.append((ns, key, data[p + 4:p + 4 + length]))
+        p += 4 + length
+    return out
+
+
+def nvs_build(entries) -> bytes:
+    """The inverse of nvs_parse, for libjade_request set_nvs"""
+    out = bytearray(NVS_MAGIC)
+    for ns, key, value in entries:
+        out += bytes([len(ns)]) + ns.encode() + bytes([len(key)]) + key.encode() + len(value).to_bytes(4, 'little') + value
+    return bytes(out)
+
+
 class Screens:
     def __init__(self, host: str, port: int, width: int = 240, height: int = 135, shots: str = None):
         self.dev = Device.tcp(host, port)
