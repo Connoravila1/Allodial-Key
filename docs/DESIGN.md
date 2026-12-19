@@ -464,6 +464,15 @@ Each with why it is open and the next step:
   Blockstream's app (`green_android`, GPL-3.0) runs nearly everything through
   its Bitcoin library; only its `jade/` module (about 3.4k lines: USB,
   Bluetooth, CBOR RPC) is worth lifting, for a phone later.
+- **A hang seen once on the LilyGO.**  On 18 December 2026 one run of the
+  device tests over USB serial had three groups (2 of 3, 3 of 5, and 2 of 3
+  with old seeds) fail and then wait for replies that never came.  The same
+  firmware then passed those groups thirteen times in all and the full set
+  once, the last of it with every byte recorded, and it did not come back.  A
+  reply lost on the serial line fits the timing, but the failed run kept no
+  recording, so the firmware is not ruled out.  Next step: record the serial
+  line on every board run until it is caught; no real seed on a board before
+  it is explained.
 
 
 ## 10. Related work
