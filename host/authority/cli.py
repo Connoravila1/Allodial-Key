@@ -311,7 +311,8 @@ def run_protocol(a, home: Home, store) -> int:
 
         if a.cmd in ('swap', 'swap-all'):
             slot = a.slot
-            target = holder.generation + 1      # one new everyday generation for every recognizer swapped now
+            # one new everyday generation for every recognizer swapped now, above the one each is at
+            target = max([holder.generation] + [r.get('generation', 0) for r in holder.known.values()]) + 1
             if a.cmd == 'swap':
                 todo = [(a.context, a.url)]
             else:
@@ -344,6 +345,8 @@ def run_protocol(a, home: Home, store) -> int:
             save()
             print(f'found account {rec["account"]}: {len(rec["keys"])} seeds, {rec["threshold"]} needed, '
                   f'generation {rec["generation"]}, swap sequence {rec["swap_sequence"]}')
+            print(f'If it refuses to sign you in, its everyday key is an older one: replace {a.context} '
+                  f'{rec["generation"] + 1}')
             return 0
         if a.cmd == 'signup':
             req, body = 'signup', holder.signup(info, a.context)

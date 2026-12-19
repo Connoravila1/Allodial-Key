@@ -546,11 +546,13 @@ class DeviceHolder(Holder):
                 yield keys[0]
 
     def _adopted(self, context, chosen):
-        # slots whose current seed gives other keys than the recognizer's sign with their old seed, until swapped
-        self._bad.pop(context, None)
-        self._use_old[context] = {i for i in range(1, self.slot_count + 1)
-                                  if self._slot_keys(context, i) != (bytes.fromhex(chosen['keys'][i - 1]['curve']),
-                                                                    bytes.fromhex(chosen['keys'][i - 1]['hash']))}
+        # a slot whose current seed gives other keys than the recognizer's signs with its old seed until swapped, if
+        # that one gives them, and otherwise not at all
+        self._bad[context], self._use_old[context] = set(), set()
+        for i, k in enumerate(chosen['keys'], 1):
+            want = (bytes.fromhex(k['curve']), bytes.fromhex(k['hash']))
+            if self._slot_keys(context, i) != want:
+                (self._use_old if self._old_keys(context, i) == want else self._bad)[context].add(i)
 
     def _stored(self, context, slot):
         """(curve, hash key) the recognizer holds for a slot, from the record, else (watch-only key, None)"""

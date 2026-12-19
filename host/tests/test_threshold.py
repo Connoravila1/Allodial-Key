@@ -982,6 +982,15 @@ class Cli(unittest.TestCase):
             code, out = self.run_cli(*base, *seeds, '--url', ua, 'contact', 'a.example', 'me@example.org', '1')
             self.assertEqual(code, 0, out)
             self.assertEqual(ra.accounts[account]['contact'], 'me@example.org')
+            # a seed replaced there later goes above the everyday generation the account is at, not this computer's
+            ra.accounts[account]['generation'] = 5
+            home3 = tempfile.mkdtemp()
+            base3 = ['--home', home3, '--store', 'files', '--name', 'n']
+            self.assertEqual(self.run_cli(*base3, *seeds, '--url', ua, 'find', 'a.example')[0], 0)
+            changed = [*seeds[:-1], K.new_mnemonic()]
+            code, out = self.run_cli(*base3, *changed, 'swap-all', '3')
+            self.assertEqual(code, 0, out)
+            self.assertEqual(ra.accounts[account]['generation'], 6)
             # another account with this holder's key in a slot, and no other: not taken, and the list is shown
             rb, ub = self.serve('b.example')
             theirs = [K.new_mnemonic() for _ in range(2)]

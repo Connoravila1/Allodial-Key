@@ -676,6 +676,25 @@ class OldSeeds(unittest.TestCase):
         finally:
             self.seeds[slot - 1], self.cur[slot - 1] = K.bip39_seed(fixed_words(slot - 1)), fixed_words(slot - 1)
 
+    def test_an_account_picked_by_hand_with_a_slot_no_seed_here_gives(self):
+        """The person takes an account one of whose slots is a seed this device never had (it was lost): that slot is
+        set aside, not sent to the device as an old seed."""
+        if self.N - 1 < self.M:
+            self.skipTest('needs a seed to spare')
+        self.make_account()
+        rec = self.rec
+        (account,) = rec.accounts
+        lost = rec.accounts[account]['keys'][0]
+        seed = K.bip39_seed(fixed_words(41))
+        lost['curve'], lost['hash'] = K.owner_pubkey(seed, 0, CTX).hex(), K.owner_hash_key(seed, 0, CTX).public.hex()
+        new = DeviceHolder(self.dev, 0, self.dev.get_everyday_branches(0))
+        (c,) = rec.find({'curve': self.keys(2)[0].hex()})['accounts']
+        with self.assertRaises(HolderError):
+            new.adopt(rec.info(), CTX, [c])
+        new.adopt(rec.info(), CTX, [c], account)
+        self.assertEqual((new._bad[CTX], new._use_old[CTX]), ({1}, set()))
+        self.assertTrue(rec.contact(new.set_contact(rec.info(), CTX, 'me@example.org', 1))['ok'])
+
     def test_an_old_seed_that_does_not_match_either_sets_the_slot_aside(self):
         h = self.make_account()
         rec = self.rec

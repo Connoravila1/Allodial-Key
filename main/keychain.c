@@ -732,8 +732,7 @@ static bool keychain_encrypt_and_save_slots(const uint8_t* aeskey, const size_t 
         any_old = any_old || kset.old[i].present;
     }
     if (kset.n == 1 && !any_old) {
-        storage_erase_seeds_blob();
-        return true;
+        return storage_erase_seeds_blob(); // (true if there is none)
     }
     uint8_t* const clear = JADE_MALLOC(SLOTS_BLOB_MAX_LEN);
     SENSITIVE_PUSH(clear, SLOTS_BLOB_MAX_LEN);
@@ -916,18 +915,11 @@ bool keychain_replace_slot(const uint8_t slot, const keychain_seed_t* seed, cons
         return false;
     }
     slots_t* const snap = slots_snapshot();
-    keychain_seed_t others[KEYCHAIN_SLOTS_MAX - 1];
-    uint8_t count = 0;
-    for (uint8_t i = 0; i + 1 < kset.n; ++i) {
-        others[count++] = i + 2 == slot ? *seed : kset.cur[i];
-    }
-    SENSITIVE_PUSH(others, sizeof(others));
-    bool ok = current_distinct(others, count);
-    SENSITIVE_POP(others);
+    kset.old[slot - 1] = kset.cur[slot - 2];
+    kset.cur[slot - 2] = *seed;
+    kset.cur[slot - 2].present = true;
+    bool ok = current_distinct(kset.cur, kset.n - 1);
     if (ok) {
-        kset.old[slot - 1] = kset.cur[slot - 2];
-        kset.cur[slot - 2] = *seed;
-        kset.cur[slot - 2].present = true;
         const uint16_t bit = (uint16_t)(1u << (slot - 1));
         kset.device_only = device_only ? (kset.device_only | bit) : (kset.device_only & ~bit);
         ok = keychain_encrypt_and_save_slots(aeskey, aeslen);
@@ -987,9 +979,10 @@ keychain_seed_result_t keychain_slot_passphrase(const uint8_t slot, const bool o
         ret = KEYCHAIN_SEED_OK;
         if (!old) {
             // as at setup: no two current seeds hold one key (the seeds not yet derived are not compared)
-            keychain_seed_t others[KEYCHAIN_SLOTS_MAX - 1];
+            const size_t others_len = (KEYCHAIN_SLOTS_MAX - 1) * sizeof(keychain_seed_t);
+            keychain_seed_t* const others = JADE_CALLOC(1, others_len);
             uint8_t count = 0;
-            SENSITIVE_PUSH(others, sizeof(others));
+            SENSITIVE_PUSH(others, others_len);
             others[count++] = derived;
             for (uint8_t i = 0; i + 1 < kset.n; ++i) {
                 if (i + 2 != slot && kset.cur[i].present && kset.cur[i].ready) {
@@ -1000,6 +993,7 @@ keychain_seed_result_t keychain_slot_passphrase(const uint8_t slot, const bool o
                 ret = KEYCHAIN_SEED_SAME;
             }
             SENSITIVE_POP(others);
+            free(others);
         }
     }
     if (ret == KEYCHAIN_SEED_OK) {
